@@ -54,6 +54,7 @@ Each entry follows the same format:
 | [038](#adr-038-board-health-derived-from-run-manifests-stale-postings-leave-the-list) | Board health derived from run manifests; stale postings leave the list | Accepted | 2026-11-29 |
 | [039](#adr-039-discovery-ranks-boards-by-relevant-postings-only-the-top-few-go-live) | Discovery ranks boards by relevant postings; only the top few go live | Accepted | 2026-11-29 |
 | [040](#adr-040-airflow-recovers-from-vanished-bind-mounts-time-limits-and-failure-alerts) | Airflow recovers from vanished bind mounts; time limits and failure alerts | Accepted | 2026-11-29 |
+| [041](#adr-041-parse-each-raw-day-once-incremental-observations-and-attributes) | Parse each raw day once: incremental observations and attributes | Accepted | 2026-11-29 |
 
 Open questions are listed [at the end](#open-questions).
 
@@ -1766,6 +1767,106 @@ schedulers.
 
 ---
 
+## ADR-041: Parse each raw day once: incremental observations and attributes
+
+**Status:** Accepted, 2026-11-29. Resolves the open question on incremental
+SCD2. Amends ADR-011 (dbt no longer re-reads every raw file on every build)
+and ADR-013 (SCD2's input).
+
+**Context.** The open question asked *when* to switch SCD2 to incremental.
+Measuring answered it: **now**. With 22 active boards (about 5,500 postings
+a day), a build over 30 simulated days of raw data ran **out of memory** under
+the 3 GB DuckDB limit (ADR-021). Without a limit it took 31 s at 30 days,
+79 s at 90 and 157 s at 180, growing linearly. The cause wasn't SCD2's joins:
+even a single pass that only hashed each posting ran out of memory at 90
+days. Every build re-parsed **every** gzipped JSON file, cleaned its HTML, and
+carried each full description once per posting per day.
+
+**Decision.**
+
+- **`int_posting_observations`** (incremental table): one narrow row per
+  posting per successful fetch day: `posting_key, source, company_slug,
+  posting_id, dt, attributes_hash`. Each build parses only the days from the
+  latest loaded day minus `incremental_lookback_days` (2), so a same-day
+  re-run of ingest replaces that day. Strategy `delete+insert` with
+  `unique_key='dt'`.
+- **`int_posting_attributes`** (incremental, append-only): the tracked
+  attributes once per `(posting_key, attributes_hash)`, i.e. once per version.
+  It parses only the days on which a new version first appeared, listed as
+  literal dates.
+- **SCD2 stays a full rebuild**, but over the narrow observations. It joins
+  the attributes once per version at the very end. Its logic is unchanged
+  (ADR-013, ADR-014): on today's data the new tables are row-for-row
+  identical to the old ones, all the way to `mart_top_matches`.
+- **Windows are literal dates, worked out at compile time** (`run_query`).
+  DuckDB then skips other `dt=` folders before opening them: 2 days out of
+  180 read in 3.5 s.
+- **Tests moved off the all-days view.** The provider staging views and
+  `int_postings__daily` read every raw day, so a test on them parses all of
+  history. Their checks (not-null, accepted values, reconciliation with fetch
+  metadata, one row per posting per day, leftover HTML) now run on the two
+  incremental tables, where every distinct posting state appears exactly
+  once.
+- **Batched rebuild:** `python -m jobpipe.rebuild` replays history 7 fetch
+  days at a time (`load_from` / `load_until` vars; `--full-refresh` on the
+  first batch) with 2 DuckDB threads, then runs a normal `dbt build`. A plain
+  `dbt build --full-refresh` would parse all of history at once again.
+
+**Measured** (22 boards, 180 days simulated by repeating today's files):
+
+| | Before | After |
+|---|---|---|
+| Daily build, 180 days of history | out of memory | 29 s (SCD2 10 s) |
+| Full rebuild, 180 days | out of memory | 9.6 min, 27 batches of ~15 s |
+| Warehouse file | n/a | 62 MB |
+
+**What the measurements ruled out along the way:**
+
+- *`unique_key` of (source, company_slug, dt):* dbt-duckdb turns a
+  multi-column key into `delete ... using <new rows> where ...`, and its
+  memory grew with the table until batch 16 of a rebuild failed. With the
+  single key `dt` it generates `where dt in (select dt from <new rows>)`, and
+  batches stayed at ~15 s. It's equivalent here because raw partitions are
+  only written on success and never deleted, so reloading a day brings back
+  every board-day it had.
+- *`preserve_insertion_order=false`:* recommended by DuckDB's error message,
+  but here it made the first batch fail more often, not less. Not used.
+- *4 threads during rebuild batches:* passed 5 of 5 times run directly, but
+  failed now and then inside dbt. 2 threads never failed. Daily builds keep 4:
+  they read only ~3 days.
+
+**Alternatives.**
+
+- *Incremental SCD2 too (merge new days into the history):* scales furthest,
+  but it's the trickiest SQL: late or re-run days need care, and a bug
+  quietly corrupts history until you backfill. Unnecessary while the full
+  SCD2 rebuild over narrow rows takes 10 s at 180 days.
+- *Parquet silver layer written by Python:* fast reads and Athena-friendly,
+  but parsing would move out of dbt, leaving field extraction in two places.
+- *More memory and 1 thread:* works today (6 min at 90 days), but grows
+  linearly and would hit the 30-minute task timeout at roughly 450 days.
+
+**Consequences.**
+
+- **Upgrading an existing warehouse:** the first build after this change
+  finds the two tables missing and loads all history in one query, which can
+  run out of memory. Run `python -m jobpipe.rebuild` once instead (pause the
+  daily DAG while it runs: DuckDB allows a single writer).
+- A normal `dbt build` now has state: the two incremental tables. Changing
+  how staging parses or what's hashed needs `python -m jobpipe.rebuild`. A
+  plain `--full-refresh` works for short histories only.
+- `int_postings__daily` stays, as a view for ad-hoc queries. Filter it on
+  `dt`, or it reads all of history.
+- SCD2's timeline still grows with postings × fetch days (ADR-013). At about
+  10 s for 180 days it's far from a limit. Revisit (incremental SCD2) if it
+  approaches the 30-minute task timeout or the memory limit.
+- The simulation repeats one day's files, so it has no posting turnover.
+  Real history has more distinct postings, and so more attribute rows and a
+  longer timeline. The parse cost per day, which was the bottleneck, is the
+  same either way.
+
+---
+
 ## Open questions
 
 Decisions still to make. Each becomes an ADR once decided.
@@ -1775,5 +1876,3 @@ Decisions still to make. Each becomes an ADR once decided.
 2. **Compensation:** Lever's `salaryRange` and Ashby's `compensation` are
    structured, while Greenhouse puts pay in the description text. Extract in
    staging or in Stage 3?
-3. **Incremental SCD2:** at what build time or data size do we switch from a
-   full rebuild to merging new days (ADR-013)?

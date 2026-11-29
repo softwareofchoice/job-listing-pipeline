@@ -2,12 +2,44 @@ version: 2
 
 models:
   - name: int_postings__daily
-    description: All providers unioned. One row per posting per successful fetch day.
+    description: >
+      All providers unioned: one row per posting per successful fetch day,
+      over ALL raw days. A view: cheap to define, expensive to read in full.
+      Filter on dt (it prunes raw folders), or use int_posting_observations.
+      No tests here, for that reason (ADR-041).
+
+  - name: int_posting_observations
+    description: >
+      Incremental. One narrow row per posting per successful fetch day: key
+      and attributes_hash only. The input for SCD2 (ADR-041).
     columns:
       - name: posting_key
         data_tests: [not_null]
+      - name: posting_id
+        data_tests: [not_null]
+      - name: dt
+        data_tests: [not_null]
       - name: source
         data_tests: [{accepted_values: {arguments: {values: [greenhouse, lever, ashby]}}}]
+      - name: attributes_hash
+        data_tests: [not_null]
+
+  - name: int_posting_attributes
+    description: >
+      Incremental, append-only. The tracked attributes once per
+      (posting_key, attributes_hash), i.e. once per version (ADR-041).
+    data_tests:
+      - unique_combination_of_columns:
+          arguments: {columns: [posting_key, attributes_hash]}
+    columns:
+      - name: title
+        data_tests: [not_null]
+      - name: posting_url
+        data_tests: [not_null]
+      - name: description_text
+        data_tests:
+          - not_null:
+              config: {severity: warn}
 
   - name: int_postings__scd2
     description: >

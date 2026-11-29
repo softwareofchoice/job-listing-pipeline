@@ -3,7 +3,7 @@
 -- Catches a staging model silently dropping or duplicating rows.
 with staged as (
     select source, company_slug, dt, count(*) as n_staged
-    from {{ ref('int_postings__daily') }}
+    from {{ ref('int_posting_observations') }}
     group by all
 )
 select f.source, f.company_slug, f.dt, f.n_postings, coalesce(s.n_staged, 0) as n_staged

@@ -64,14 +64,15 @@ e.g. `jobs.lever.co/<slug>`.
 ## Transformation (dbt + DuckDB)
 
 ```
-data/raw/**/response.json.gz ─┬─ stg_greenhouse__postings ─┐
-                              ├─ stg_lever__postings ──────┼─ int_postings__daily ─┐
-                              └─ stg_ashby__postings ──────┘                       ├─ int_postings__scd2
-data/raw/**/_metadata.json ───── stg_raw__fetches ─────────────────────────────────┘
+data/raw/**/response.json.gz ─┬─ stg_greenhouse__postings ─┐                       ┌─ int_posting_observations ─┐  (incremental:
+                              ├─ stg_lever__postings ──────┼─ int_postings__daily ─┤                            │   new days only)
+                              └─ stg_ashby__postings ──────┘   (view, all days)    └─ int_posting_attributes ───┤
+data/raw/**/_metadata.json ───── stg_raw__fetches ──────────────────────────────────────────────────────────────┴─ int_postings__scd2
 ```
 
 ```bash
 .venv/bin/dbt build --project-dir dbt --profiles-dir dbt     # run models + data tests
+PYTHONPATH=src .venv/bin/python -m jobpipe.rebuild           # rebuild from raw, 7 days per batch
 ```
 
 Run from the repo root. Output goes to `data/warehouse.duckdb`.
@@ -79,10 +80,20 @@ Run from the repo root. Output goes to `data/warehouse.duckdb`.
 - **Staging** (views): one row per posting per fetch day, with the same columns
   for every provider, read straight from the raw files (ADR-011), and
   `description_text` cleaned from HTML (ADR-012).
+- **Incremental tables** (ADR-041): each build parses only the newest raw
+  days (plus 2 days of lookback, for same-day re-runs).
+  `int_posting_observations` keeps one narrow row per posting per day (key +
+  hash of its attributes). `int_posting_attributes` keeps the full attributes
+  once per version.
 - **`int_postings__scd2`** (table): one row per *version* of a posting, with
   `valid_from` / `valid_to` / `end_reason` (`changed` or `closed`), rebuilt
-  from raw every run (ADR-013). A posting closes when it's missing from a
-  successful fetch of its board; failed fetches are skipped (ADR-014).
+  every run from the observations (ADR-013). A posting closes when it's
+  missing from a successful fetch of its board; failed fetches are skipped
+  (ADR-014).
+- **Rebuilding from raw** (after changing how staging parses or hashes):
+  use `jobpipe.rebuild`, not `dbt build --full-refresh`, which would parse
+  all of history in one query and run out of memory once there are weeks of
+  data.
 
 Example: what changed or closed recently?
 

@@ -20,19 +20,22 @@
 -- Columns that define a "change". Deliberately NOT included:
 --   source_updated_at  Greenhouse bumps it without visible edits (noise)
 --   published_at       an attribute of the posting, not something we version on
-{% set tracked = ['title', 'department', 'team', 'location_raw', 'locations_raw',
-                  'workplace_type', 'employment_type', 'description_text'] %}
+-- What counts as a "change" is defined once, in macros/incremental_window.sql
+-- (tracked_columns). Deliberately NOT included:
+--   source_updated_at  Greenhouse bumps it without visible edits (noise)
+--   published_at       an attribute of the posting, not something we version on
+--
+-- Input since ADR-041: the narrow int_posting_observations (one row per
+-- posting per day: key + hash), not the full daily rows. The full attributes
+-- are joined at the very end, once per version, from int_posting_attributes.
+-- That keeps this full rebuild small: no description text is carried through
+-- the timeline and window functions.
 
 with daily as (
-    select
-        *,
-        md5(concat_ws('|' {%- for c in tracked %}, coalesce({{ c }}::varchar, '∅'){% endfor %})) as attributes_hash
-    from {{ ref('int_postings__daily') }}
+    select posting_key, source, company_slug, posting_id, dt, attributes_hash
+    from {{ ref('int_posting_observations') }}
 ),
 
--- Days on which each board was fetched successfully. On a day with no
--- successful fetch we don't know what was open, so that day is skipped
--- rather than treated as "everything closed" (ADR-014).
 good_fetches as (
     select distinct source, company_slug, dt
     from {{ ref('stg_raw__fetches') }}
@@ -105,12 +108,15 @@ select
         else 'changed'
     end                                                                   as end_reason,
     d.attributes_hash,
-    {% for c in tracked %}d.{{ c }},
+    {% for c in tracked_columns() %}a.{{ c }},
     {% endfor -%}
-    d.published_at,
-    d.posting_url
+    a.published_at,
+    a.posting_url
 from versions as v
 join daily as d
   on d.posting_key = v.posting_key
  and d.dt = v.valid_from
+join {{ ref('int_posting_attributes') }} as a
+  on a.posting_key = d.posting_key
+ and a.attributes_hash = d.attributes_hash
 where v.state <> 'CLOSED'
