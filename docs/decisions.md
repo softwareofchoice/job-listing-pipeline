@@ -1668,6 +1668,49 @@ title filter is defined in one place for both discovery and scoring.
 
 ---
 
+## ADR-040: The viewer website queries Athena with its own read-only IAM user
+
+**Status:** Accepted, 2026-11-29. Extends ADR-032 and ADR-037.
+
+**Context.** A website,
+[job-pipeline-viewer](https://github.com/softwareofchoice/job-pipeline-viewer),
+shows the ranked list, posting details, board health and day-over-day
+history. Its own decisions are in that repo's `docs/decisions.md`. It runs
+on localhost and reads the curated tables through Athena (viewer ADR-001),
+so it needs AWS credentials. The pipeline user can't query Athena (ADR-037),
+and your own admin credentials are far too broad for an app.
+
+**Decision.** A third identity, `jobpipe-viewer` (`infra/terraform/main/viewer.tf`),
+can only:
+
+- start, poll, read and stop queries in the `jobpipe` **workgroup**, so the
+  1 GB scan cap and the enforced result location always apply;
+- **read** the Glue database and tables (no create, update or delete);
+- list and read `curated/`; read and write `athena-results/` (Athena writes
+  each result CSV as the caller).
+
+It has no access to `raw/`, nothing outside the bucket, and no delete. As with
+the pipeline user, its access key is created by hand
+(`aws iam create-access-key --user-name jobpipe-viewer`) so the secret never
+lands in Terraform state, and it goes in the viewer's own git-ignored `.env`.
+
+**Alternatives.**
+
+- *Your own AWS profile:* no infra change, but a local web server would
+  hold admin rights.
+- *Extend the pipeline user:* one key fewer, but a long-lived write key
+  would gain query rights, and a leak from either app would expose both.
+- *An IAM role the viewer assumes:* short-lived credentials are better
+  practice, but you still need a base identity to assume it from. Worth it
+  once the viewer is hosted (e.g. a Lambda execution role).
+
+**Consequences.** Three identities with separate keys: you (Terraform,
+console), the pipeline (writes), and the viewer (reads). Read-only queries
+can still cost money; the workgroup cap bounds each one, and the viewer
+caches results per `dt` (viewer ADR-003).
+
+---
+
 ## Open questions
 
 Decisions still to make. Each becomes an ADR once decided.
