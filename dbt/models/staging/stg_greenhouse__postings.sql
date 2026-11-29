@@ -16,7 +16,7 @@ select
     company                                                      as company_slug,
     j ->> '$.id'                                                 as posting_id,
     dt,
-    trim(j ->> '$.title')                                        as title,
+    {{ clean_title("j ->> '$.title'") }}                                        as title,
     j ->> '$.departments[0].name'                                as department,
     null::varchar                                                as team,
     j ->> '$.location.name'                                      as location_raw,

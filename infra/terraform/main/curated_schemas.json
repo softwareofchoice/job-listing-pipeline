@@ -132,6 +132,9 @@
       {"name": "pay_min_yearly", "type": "double"},
       {"name": "pay_max_yearly", "type": "double"},
       {"name": "pay_currency", "type": "string"},
+      {"name": "n_postings", "type": "bigint"},
+      {"name": "also_in", "type": "array<string>"},
+      {"name": "group_posting_keys", "type": "array<string>"},
       {"name": "posting_key", "type": "string"}
     ]
   },

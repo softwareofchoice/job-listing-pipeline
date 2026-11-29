@@ -27,7 +27,7 @@ select
     company                                                        as company_slug,
     j ->> '$.id'                                                   as posting_id,
     dt,
-    trim(j ->> '$.text')                                           as title,
+    {{ clean_title("j ->> '$.text'") }}                                           as title,
     j ->> '$.categories.department'                                as department,
     j ->> '$.categories.team'                                      as team,
     j ->> '$.categories.location'                                  as location_raw,

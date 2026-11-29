@@ -56,6 +56,7 @@ Each entry follows the same format:
 | [040](#adr-040-airflow-recovers-from-vanished-bind-mounts-time-limits-and-failure-alerts) | Airflow recovers from vanished bind mounts; time limits and failure alerts | Accepted | 2026-11-29 |
 | [041](#adr-041-parse-each-raw-day-once-incremental-observations-and-attributes) | Parse each raw day once: incremental observations and attributes | Accepted | 2026-11-29 |
 | [042](#adr-042-pay-structured-fields-in-staging-text-ranges-as-a-feature-shown-not-scored) | Pay: structured fields in staging, text ranges as a feature; shown, not scored | Accepted | 2026-11-29 |
+| [043](#adr-043-one-row-per-role-in-the-ranked-list-per-city-copies-grouped) | One row per role in the ranked list; per-city copies grouped | Accepted | 2026-11-29 |
 
 Open questions are listed [at the end](#open-questions).
 
@@ -1945,9 +1946,69 @@ ignored.
 
 ---
 
+## ADR-043: One row per role in the ranked list; per-city copies grouped
+
+**Status:** Accepted, 2026-11-29. Resolves the open question on duplicates.
+
+**Context.** Measured on 2026-11-29 (5,470 current postings, 22 boards):
+
+- **Across providers: none.** No company is on two providers, and no
+  description longer than 500 characters appears on two boards.
+- **Within a board: common.** 454 titles are posted more than once, which
+  is 1,317 postings or 863 extra copies (16%). In 421 of those groups every
+  copy has a different location, i.e. one role posted per city. Databricks
+  posts "Solutions Architect" 19 times.
+- **In your list: rare.** Of 118 postings passing the title filter, 22 are
+  extra copies, and almost all of them fail the location filter. The top list
+  had 10 postings and 10 different roles.
+
+The copies are real, separate postings: each opens and closes on its own,
+and each says something about demand in its city.
+
+**Decision.**
+
+- **`mart_top_matches` has one row per role**: postings with the same board
+  and the same title (lower-cased, whitespace collapsed) that pass both
+  filters and aren't stale. The best-scoring one represents the role (same
+  tie-breaks as the ranking). New columns: `n_postings`, `also_in` (the
+  other copies' locations, best first) and `group_posting_keys`. The rank
+  counts roles.
+- **Only the mart groups.** History, features, skill counts and
+  `int_posting_scores` keep every posting (ADR-006), so SCD2 still sees each
+  copy open and close on its own.
+- The report shows "also in Seattle, NYC (+2)" under the location. The
+  summary line adds "listed as N roles" when matches fold into fewer rows.
+- **Titles are whitespace-normalized in staging** (collapse runs of spaces and
+  non-breaking spaces). Found while testing this: 41 titles had double or
+  non-breaking spaces, which made `\bdata engineer` miss and would have kept
+  copies apart.
+- **A warn-level test** flags a company that's active on two providers
+  (`warn_company_on_two_providers`). Nothing is merged across providers: it
+  doesn't happen today, and a name match isn't proof.
+
+**Alternatives.**
+
+- *Keep every posting, add a "same role in N other places" column:*
+  simplest, but the list would repeat a role once per passing city.
+- *Dedupe in an intermediate model, before features and scoring:* smaller
+  tables, but the per-city postings open and close separately, so SCD2 and
+  close detection would get muddy, and skill-demand counts would change
+  meaning.
+- *Group by description text instead of title:* catches retitled copies,
+  but one company's boilerplate makes different roles look alike, and a
+  per-city copy often differs only in its pay tier.
+
+**Consequences.** Today this changes nothing visible: the 10 matches are 10
+roles. It's a guard for the day you widen the location filter (two cities,
+remote anywhere), when the same role would otherwise fill the list. Copies
+whose titles differ ("Data Engineer – NYC" vs. "Data Engineer – Austin")
+aren't grouped. If that shows up, strip a trailing location from the title in
+the role key. The title normalization changed every posting's hash, so
+existing warehouses need `python -m jobpipe.rebuild` (ADR-041), and
+`terraform apply` for the new Athena columns.
+
+---
+
 ## Open questions
 
-Decisions still to make. Each becomes an ADR once decided.
-
-1. **Cross-provider duplicates:** the same company on two providers, or the
-   same role posted once per city. Dedupe in a mart, or keep and group?
+None right now. New ones go here, and become ADRs once decided.

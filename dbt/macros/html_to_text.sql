@@ -47,3 +47,11 @@ nullif(
     "regexp_replace(regexp_replace(" ~ html ~ ", '<\\s*(br|/p|/div|/li|/h[1-6]|/tr)[^>]*>', chr(10), 'gi'), '<[^>]*>', ' ', 'g')"
 )) }}
 {%- endmacro %}
+
+{# Titles: one plain space between words. Some boards use double spaces or
+   non-breaking spaces (41 of 5,470 titles on 2026-11-29), which made
+   patterns like '\bdata engineer' miss and per-city copies look like
+   different roles (ADR-043). #}
+{% macro clean_title(expr) -%}
+nullif(trim(regexp_replace({{ expr }}, '[\s' || chr(160) || ']+', ' ', 'g')), '')
+{%- endmacro %}

@@ -34,10 +34,12 @@ def make_db(path, rows, boards=None):
         experience_score double, level_score double, freshness_score double,
         matched_skills varchar[], missing_required_skills varchar[], years_min int,
         first_seen_date date, posting_key varchar,
-        pay_label varchar, pay_source varchar, pay_note varchar)""")
+        pay_label varchar, pay_source varchar, pay_note varchar,
+        n_postings int, also_in varchar[])""")
     if rows:
-        rows = [r if len(r) == 20 else (*r, None, None, None) for r in rows]
-        con.executemany("insert into mart_top_matches values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        rows = [r + (None,) * (20 - len(r)) if len(r) < 20 else r for r in rows]
+        rows = [r if len(r) == 22 else (*r, 1, []) for r in rows]
+        con.executemany("insert into mart_top_matches values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     con.close()
 
 
@@ -157,3 +159,23 @@ def test_pay_column_marks_text_ranges(tmp_path):
     with open(out / "top_matches.csv") as f:
         got = {r["company_slug"]: (r["pay"], r["pay_source"]) for r in csv.DictReader(f)}
     assert got == {"acme": ("$150K–$190K", "text"), "beta": ("£60K–£70K", "structured")}
+
+
+def test_grouped_role_says_where_else_it_is_posted(tmp_path):
+    rows = [(*ROWS[0], None, None, None, 6, ["Remote (United States)", "Austin, TX", "Denver, CO", "NYC", "SF"]),
+            (*ROWS[1], None, None, None, 2, [])]
+    make_db(tmp_path / "w.duckdb", rows)
+    out = run(tmp_path / "w.duckdb", tmp_path / "r", top=10)
+    page = (out / "top_matches.html").read_text()
+    assert '<div class="why">also in Remote (United States), Austin, TX, Denver, CO (+2)</div>' in page
+    assert '<div class="why">1 more posting, same location</div>' in page
+    assert "listed as" not in page   # 2 matching postings, 2 roles: nothing to explain
+    with open(out / "top_matches.csv") as f:
+        got = {r["company_slug"]: (r["n_postings"], r["also_in"]) for r in csv.DictReader(f)}
+    assert got["acme"] == ("6", "Remote (United States); Austin, TX; Denver, CO; NYC; SF")
+
+
+def test_summary_explains_when_postings_fold_into_fewer_roles():
+    from jobpipe.report import roles_note
+    assert roles_note({"matches": 12, "roles": 9}) == ", listed as 9 roles"
+    assert roles_note({"matches": 9, "roles": 9}) == ""

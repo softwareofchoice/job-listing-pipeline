@@ -227,6 +227,11 @@ docker compose -f airflow/docker-compose.yaml down      # stop (keeps run histor
 
 Run the report by hand: `PYTHONPATH=src .venv/bin/python -m jobpipe.report`.
 
+The list has **one row per role** (ADR-043): when a board posts the same title
+in several cities that all pass your filters, the best-scoring posting stands
+for the role and the others appear as "also in …". Pay is a display column,
+marked "from text" when it was read from the description (ADR-042).
+
 ## S3 data lake (Stage 5b: S3 + Terraform)
 
 ```
