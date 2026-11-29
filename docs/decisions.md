@@ -1630,3 +1630,10 @@ Decisions still to make. Each becomes an ADR once decided.
    inside them and a run hung for a day until `up -d --force-recreate`. Detect
    it (a healthcheck that the DAG file exists, an alert on runs older than N
    hours) or recover automatically?
+5. **Discovery volume limit:** the first real dry run (2026-11-29, 16
+   queries) would add 225 boards and 23,641 postings to today's 10 boards
+   and ~2,900 postings: ingest from ~20 s to ~8 min, and 8× the daily raw and
+   dbt volume. The biggest are likely aggregators (jobgether: 3,621) or
+   giants (SpaceX, Anduril). Limit per run (max new boards), by size
+   (min/max postings), exclude aggregators, or add new boards as
+   `active=false` for review? Held off appending until this is decided.
