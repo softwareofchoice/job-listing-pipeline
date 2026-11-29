@@ -139,6 +139,19 @@ select rank, score, company_slug, title, location_match, why, posting_url
 from mart_top_matches order by rank limit 20;
 ```
 
+## Board health
+
+dbt reads the run manifests (`data/raw/_runs/`) and gives each board a status
+in `int_board_health` (ADR-038): `healthy`, `failing`, `dead` (3 days of
+404/410, or 7 days of any failure), `empty` (7 days of `[]`), `inactive`,
+`never_fetched` or `removed`. Only days the pipeline actually ran count.
+
+Nothing is switched off automatically. Dead boards show up in the report's
+*Board health* section and as a WARN in `dbt build`; set `active=false` for
+them in `config/companies.csv`. Postings whose board hasn't been fetched
+successfully for more than 7 days are marked `is_stale` and leave the
+ranked list (they stay current in the SCD2 history).
+
 ## Scheduling (Stage 5a: Airflow)
 
 ```

@@ -25,31 +25,84 @@ def day(n: int) -> date:
     return date(2026, 1, n)
 
 
+class Failed:
+    """A failed fetch in a test scenario: no raw partition, only a manifest entry."""
+
+    def __init__(self, http_status: int | None, error: str):
+        self.http_status, self.error = http_status, error
+
+
+NOT_FOUND = Failed(404, "HTTPError: 404 Client Error: Not Found")
+SERVER_ERROR = Failed(503, "HTTPError: 503 Server Error: Service Unavailable")
+TIMEOUT = Failed(None, "ReadTimeout: read timed out")
+NOT_ATTEMPTED = object()  # the board wasn't in that day's run at all
+
+
 def write_raw(raw: Path, fetches: dict) -> None:
-    """fetches: {(source, company): {day_number: [posting, ...]}}.
-    A day that's missing for a board means that fetch failed."""
+    """fetches: {(source, company): {day_number: [posting, ...] | Failed | NOT_ATTEMPTED}}.
+
+    Like ingest, every day gets a run manifest (_runs/dt=*/run_test.json)
+    listing each board's attempt. A list is a successful fetch (raw partition
+    + "ok"). A Failed is a failed attempt (manifest entry only). A day that's
+    MISSING for a board, on a day another board was fetched, also counts as a
+    failed attempt (generic error), so older scenarios keep meaning "that
+    fetch failed". NOT_ATTEMPTED leaves the board out of that day's manifest.
+    """
     store = LocalRawStore(raw)
+    all_days = sorted({n for days in fetches.values() for n in days})
+    manifests = {n: [] for n in all_days}
     for (source, company), days in fetches.items():
-        for n, jobs in days.items():
+        for n in all_days:
             dt = day(n).isoformat()
-            body = jobs if source == "lever" else {"jobs": jobs}
-            store.write(source, dt, company, json.dumps(body).encode(),
-                        {"source": source, "company_slug": company, "dt": dt,
-                         "http_status": 200, "n_postings": len(jobs), "run_id": "test",
-                         "fetched_at": f"{dt}T06:00:00+00:00", "sha256": "x"})
+            outcome = days.get(n, Failed(500, "HTTPError: 500 Server Error"))
+            if outcome is NOT_ATTEMPTED:
+                continue
+            entry = {"company": company, "source": source, "url": f"https://example.test/{company}"}
+            if isinstance(outcome, Failed):
+                entry.update(status="failed", http_status=outcome.http_status, error=outcome.error)
+                if outcome.http_status is None:
+                    del entry["http_status"]  # like ingest: no response, no status
+            else:
+                jobs = outcome
+                body = jobs if source == "lever" else {"jobs": jobs}
+                store.write(source, dt, company, json.dumps(body).encode(),
+                            {"source": source, "company_slug": company, "dt": dt,
+                             "http_status": 200, "n_postings": len(jobs), "run_id": "test",
+                             "fetched_at": f"{dt}T06:00:00+00:00", "sha256": "x"})
+                entry.update(status="ok", http_status=200, n_postings=len(jobs))
+            manifests[n].append(entry)
+    for n, results in manifests.items():
+        store.write_run_manifest(day(n).isoformat(), "test", {
+            "run_id": "test", "dt": day(n).isoformat(), "results": results,
+            "n_ok": sum(r["status"] == "ok" for r in results),
+            "n_failed": sum(r["status"] != "ok" for r in results)})
+
+
+def write_companies(path: Path, fetches: dict, inactive: set = frozenset()) -> None:
+    """companies.csv listing every board in the scenario; (source, slug) in
+    `inactive` gets active=false."""
+    lines = ["company_slug,company_name,source,active,discovered_via,discovered_at"]
+    for source, company in fetches:
+        active = "false" if (source, company) in inactive else "true"
+        lines.append(f"{company},{company.title()},{source},{active},test,2026-01-01")
+    path.write_text("\n".join(lines) + "\n")
 
 
 def build_warehouse(tmp: Path, fetches: dict, raw_root: str | None = None,
-                    env: dict | None = None, name: str = "test") -> duckdb.DuckDBPyConnection:
-    """Write the raw layer under tmp/raw, then `dbt build` into tmp/<name>.duckdb.
-    raw_root overrides where dbt reads from (e.g. an s3:// copy of tmp/raw)."""
+                    env: dict | None = None, name: str = "test",
+                    inactive: set = frozenset(), extra_vars: dict | None = None) -> duckdb.DuckDBPyConnection:
+    """Write the raw layer and a companies.csv under tmp, then `dbt build`
+    into tmp/<name>.duckdb. raw_root overrides where dbt reads from (e.g. an
+    s3:// copy of tmp/raw)."""
     write_raw(tmp / "raw", fetches)
+    write_companies(tmp / "companies.csv", fetches, inactive)
     db = tmp / f"{name}.duckdb"
     result = subprocess.run(
         [str(DBT) if DBT.exists() else "dbt", "build",
          "--project-dir", "dbt", "--profiles-dir", "dbt",
          "--target-path", str(tmp / f"target_{name}"),
-         "--vars", json.dumps({"raw_root": raw_root or str(tmp / "raw")})],
+         "--vars", json.dumps({"raw_root": raw_root or str(tmp / "raw"),
+                               "companies_csv": str(tmp / "companies.csv"), **(extra_vars or {})})],
         cwd=REPO, env={**os.environ, **(env or {}),
                        "JOBPIPE_DUCKDB_PATH": str(db), "DBT_LOG_PATH": str(tmp / "logs")},
         capture_output=True, text=True)

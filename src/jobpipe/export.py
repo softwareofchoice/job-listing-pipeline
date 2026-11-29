@@ -11,6 +11,7 @@ out, one daily snapshot per table, partitioned by the scoring "as of" date
     data/curated/posting_features/dt=2026-11-26/data.parquet
     data/curated/posting_scores/dt=2026-11-26/data.parquet
     data/curated/top_matches/dt=2026-11-26/data.parquet
+    data/curated/board_health/dt=2026-11-26/data.parquet
 
 `python -m jobpipe.upload --root data/curated --prefix curated` then copies
 them to s3://<bucket>/curated/, where Glue tables (Terraform) describe them
@@ -48,6 +49,7 @@ TABLES = {
     "posting_features": ("int_posting_features", "Skills, years and seniority per posting version (Stage 3)"),
     "posting_scores": ("int_posting_scores", "Filters and score parts for current postings (Stage 4)"),
     "top_matches": ("mart_top_matches", "Ranked postings that pass both filters (Stage 4)"),
+    "board_health": ("int_board_health", "Failure streaks and status per job board (ADR-038)"),
 }
 
 # DuckDB type -> Glue/Hive type (what Athena reads Parquet as).

@@ -1,4 +1,5 @@
-"""Daily report: today's ranked list as CSV and a small HTML page (ADR-029).
+"""Daily report: today's ranked list as CSV and a small HTML page (ADR-029),
+with a board-health section (ADR-038).
 
     python -m jobpipe.report                       # from data/warehouse.duckdb
     python -m jobpipe.report --top 50
@@ -42,15 +43,18 @@ def fetch(con: duckdb.DuckDBPyConnection, top: int) -> tuple[str, dict, list[dic
     if as_of is None:
         raise SystemExit("int_posting_scores is empty: run ingest and dbt build first")
 
+    # Same rule as mart_top_matches: both filters, and not stale (ADR-038).
     summary = dict(zip(
-        ["current_postings", "pass_title", "pass_location", "matches", "new_matches"],
+        ["current_postings", "pass_title", "pass_location", "stale", "matches", "new_matches"],
         con.execute("""
             select
                 count(*),
                 count(*) filter (where passes_title),
                 count(*) filter (where passes_location),
-                count(*) filter (where passes_title and passes_location),
-                count(*) filter (where passes_title and passes_location and first_seen_date = as_of_date)
+                count(*) filter (where is_stale),
+                count(*) filter (where passes_title and passes_location and not is_stale),
+                count(*) filter (where passes_title and passes_location and not is_stale
+                                   and first_seen_date = as_of_date)
             from int_posting_scores
         """).fetchone()))
 
@@ -71,6 +75,48 @@ def fetch(con: duckdb.DuckDBPyConnection, top: int) -> tuple[str, dict, list[dic
     return as_of.isoformat(), summary, rows
 
 
+# Boards that need a look first; healthy and switched-off boards are only counted.
+HEALTH_ORDER = ["dead", "empty", "failing", "never_fetched", "removed"]
+
+
+def fetch_health(con: duckdb.DuckDBPyConnection) -> tuple[dict, list[dict]]:
+    """(count per status, the boards that aren't healthy or inactive) from
+    int_board_health (ADR-038)."""
+    counts = dict(con.execute(
+        "select status, count(*) from int_board_health group by 1 order by 1").fetchall())
+    rel = con.execute("""
+        select status, source, company_slug, status_reason, last_success_date
+        from int_board_health
+        where status not in ('healthy', 'inactive')
+    """)
+    cols = [d[0] for d in rel.description]
+    problems = [dict(zip(cols, r)) for r in rel.fetchall()]
+    problems.sort(key=lambda b: (HEALTH_ORDER.index(b["status"]), b["source"], b["company_slug"]))
+    return counts, problems
+
+
+def health_html(counts: dict, problems: list[dict]) -> str:
+    e = html.escape
+    tally = " · ".join(f"{n} {e(status)}" for status, n in sorted(counts.items()))
+    if not problems:
+        return f'<h2>Board health</h2><div class="meta">{tally}.</div>'
+    rows = "\n".join(
+        "<tr>"
+        f'<td><span class="status {e(b["status"])}">{e(b["status"])}</span></td>'
+        f"<td>{e(b['source'])}</td><td>{e(b['company_slug'])}</td>"
+        f"<td>{e(b['status_reason'] or '')}</td>"
+        f"<td>{e(str(b['last_success_date'] or 'never'))}</td>"
+        "</tr>" for b in problems)
+    return f"""<h2>Board health</h2>
+<div class="meta">{tally}. Dead boards: set <code>active=false</code> in config/companies.csv
+(or fix the slug). Their postings leave the list once stale.</div>
+<div class="table"><table>
+<thead><tr><th>Status</th><th>Source</th><th>Board</th><th>Why</th><th>Last success</th></tr></thead>
+<tbody>
+{rows}
+</tbody></table></div>"""
+
+
 def to_csv(rows: list[dict]) -> bytes:
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=COLUMNS, lineterminator="\n")
@@ -79,7 +125,7 @@ def to_csv(rows: list[dict]) -> bytes:
     return buf.getvalue().encode()
 
 
-def to_html(as_of: str, summary: dict, rows: list[dict]) -> bytes:
+def to_html(as_of: str, summary: dict, rows: list[dict], health: str = "") -> bytes:
     """A single self-contained page: no scripts, no external assets. Every
     value from the data is escaped, since titles and URLs come from the
     job boards (untrusted text)."""
@@ -130,10 +176,15 @@ def to_html(as_of: str, summary: dict, rows: list[dict]) -> bytes:
   .new {{ font-size: 11px; padding: 1px 6px; border-radius: 9px; border: 1px solid var(--accent); color: var(--accent); }}
   .empty {{ color: var(--muted); text-align: center; padding: 24px; }}
   a {{ color: var(--accent); text-decoration: none; }}
+  h2 {{ font-size: 16px; margin: 28px 0 4px; }}
+  .status {{ font-size: 11px; padding: 1px 6px; border-radius: 9px; border: 1px solid currentColor; }}
+  .status.dead {{ color: #dc2626; }}
+  .status.empty, .status.failing {{ color: #d97706; }}
 </style></head><body>
 <h1>Top matches · {e(as_of)}</h1>
 <div class="meta">{s['matches']} matches ({s['new_matches']} new) out of {s['current_postings']} open postings ·
-{s['pass_title']} pass the title filter · {s['pass_location']} pass the location filter.
+{s['pass_title']} pass the title filter · {s['pass_location']} pass the location filter ·
+{s['stale']} stale (board not fetched recently).
 Parts are 0–100: skills, experience, level, freshness.</div>
 <div class="table"><table>
 <thead><tr><th class="n">#</th><th class="n">Score</th><th></th><th>Company</th><th>Role</th><th>Location</th>
@@ -141,6 +192,7 @@ Parts are 0–100: skills, experience, level, freshness.</div>
 <tbody>
 {chr(10).join(body)}
 </tbody></table></div>
+{health}
 </body></html>
 """
     return page.encode()
@@ -156,13 +208,14 @@ def run(db: Path, out_root: Path, top: int) -> Path:
     con = duckdb.connect(str(db), read_only=True)
     try:
         as_of, summary, rows = fetch(con, top)
+        health = health_html(*fetch_health(con))
     finally:
         con.close()
 
     out = out_root / f"dt={as_of}"
     out.mkdir(parents=True, exist_ok=True)
     _atomic_write(out / "top_matches.csv", to_csv(rows))
-    _atomic_write(out / "top_matches.html", to_html(as_of, summary, rows))
+    _atomic_write(out / "top_matches.html", to_html(as_of, summary, rows, health))
     log.info("report for %s: %d matches (%d new) -> %s",
              as_of, summary["matches"], summary["new_matches"], out)
     return out

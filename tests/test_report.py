@@ -13,14 +13,21 @@ from jobpipe.report import run
 AS_OF = date(2026, 1, 15)
 
 
-def make_db(path, rows):
+def make_db(path, rows, boards=None):
     con = duckdb.connect(str(path))
     con.execute("""create table int_posting_scores as select * from (values
-        ('a', true,  true,  date '2026-01-15', date '2026-01-15'),
-        ('b', true,  true,  date '2026-01-01', date '2026-01-15'),
-        ('c', true,  false, date '2026-01-15', date '2026-01-15'),
-        ('d', false, true,  date '2026-01-15', date '2026-01-15')
-    ) t(posting_key, passes_title, passes_location, first_seen_date, as_of_date)""")
+        ('a', true,  true,  false, date '2026-01-15', date '2026-01-15'),
+        ('b', true,  true,  false, date '2026-01-01', date '2026-01-15'),
+        ('c', true,  false, false, date '2026-01-15', date '2026-01-15'),
+        ('d', false, true,  false, date '2026-01-15', date '2026-01-15'),
+        ('e', true,  true,  true,  date '2026-01-02', date '2026-01-15')
+    ) t(posting_key, passes_title, passes_location, is_stale, first_seen_date, as_of_date)""")
+    con.execute("""create table int_board_health (status varchar, source varchar,
+        company_slug varchar, status_reason varchar, last_success_date date)""")
+    con.executemany("insert into int_board_health values (?,?,?,?,?)", boards or [
+        ("healthy", "lever", "acme", None, date(2026, 1, 15)),
+        ("healthy", "greenhouse", "beta", None, date(2026, 1, 15)),
+    ])
     con.execute("""create table mart_top_matches (
         rank int, score double, company_slug varchar, title varchar, location_match varchar,
         seniority varchar, why varchar, posting_url varchar, skill_score double,
@@ -59,7 +66,9 @@ def test_html_escapes_job_board_text_and_drops_unsafe_links(tmp_path):
     assert "<script>" not in page and "&lt;script&gt;" in page
     assert 'href="https://example.test/a"' in page
     assert "javascript:" not in page            # non-http(s) URL rendered as plain text
-    assert "2 matches (1 new) out of 4 open postings" in page
+    # 'e' passes both filters but is stale: not a match (ADR-038)
+    assert "2 matches (1 new) out of 5 open postings" in page
+    assert "1 stale" in page
 
 
 def test_rerun_overwrites_and_top_limits_rows(tmp_path):
@@ -75,3 +84,25 @@ def test_empty_list_still_writes_a_report(tmp_path):
     make_db(tmp_path / "w.duckdb", [])
     out = run(tmp_path / "w.duckdb", tmp_path / "r", top=10)
     assert "No postings pass both filters today." in (out / "top_matches.html").read_text()
+
+
+def test_board_health_section_lists_problem_boards_first(tmp_path):
+    make_db(tmp_path / "w.duckdb", ROWS, boards=[
+        ("healthy", "lever", "acme", None, date(2026, 1, 15)),
+        ("failing", "ashby", "flaky", "failed on the last 1 attempted day(s): ReadTimeout", date(2026, 1, 14)),
+        ("dead", "greenhouse", "<b>gone</b>", "not found (404) on the last 3 attempted day(s)", date(2026, 1, 11)),
+        ("inactive", "lever", "old", None, date(2025, 12, 1)),
+    ])
+    page = (run(tmp_path / "w.duckdb", tmp_path / "r", top=10) / "top_matches.html").read_text()
+    section = page[page.index("<h2>Board health</h2>"):]
+
+    assert "1 dead · 1 failing · 1 healthy · 1 inactive" in section
+    assert section.index("&lt;b&gt;gone&lt;/b&gt;") < section.index("flaky")   # dead before failing
+    assert "<b>gone</b>" not in section                                     # escaped
+    assert ">old<" not in section and ">acme<" not in section               # only boards needing a look
+
+
+def test_all_healthy_is_one_line(tmp_path):
+    make_db(tmp_path / "w.duckdb", ROWS)
+    page = (run(tmp_path / "w.duckdb", tmp_path / "r", top=10) / "top_matches.html").read_text()
+    assert "<h2>Board health</h2><div class=\"meta\">2 healthy.</div>" in page

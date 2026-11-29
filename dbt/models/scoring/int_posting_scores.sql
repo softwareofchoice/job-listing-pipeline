@@ -7,6 +7,9 @@
   Nothing is filtered out here: the hard filters are computed as flags
   (passes_title, passes_location) and applied only in mart_top_matches
   (ADR-006, ADR-023). That way you can always ask "why didn't X show up?".
+  The same goes for is_stale (ADR-038): the posting's board hasn't been
+  fetched successfully for more than stale_after_days, so we no longer know
+  it's open.
 
   Score (ADR-024): a weighted sum of four 0-1 parts, scaled to 0-100.
     skill_score       share of the posting's skill "mass" you have
@@ -204,12 +207,19 @@ parts as (
         a.as_of_date,
         a.as_of_date - p.first_seen_date                                      as days_since_first_seen,
         power(0.5, (a.as_of_date - p.first_seen_date) / st.freshness_half_life_days) as freshness_score,
+        -- A current posting was in its board's last successful fetch (else
+        -- SCD2 would have closed it), so this is when we last saw it.
+        h.last_success_date                                                   as last_seen_date,
+        a.as_of_date - h.last_success_date                                    as days_since_last_seen,
+        a.as_of_date - h.last_success_date > {{ var('stale_after_days') }}    as is_stale,
         st.*
     from current_postings as p
     join titles as t using (posting_version_key)
     join locations as l using (posting_version_key)
     left join skills as s using (posting_version_key)
     left join {{ ref('profile_level_fit') }} as lf using (seniority)
+    left join {{ ref('int_board_health') }} as h
+      on h.source = p.source and h.company_slug = p.company_slug
     cross join settings as st
     cross join as_of as a
 )
@@ -230,6 +240,9 @@ select
     first_seen_date,
     days_since_first_seen,
     as_of_date,
+    last_seen_date,
+    days_since_last_seen,
+    is_stale,
     passes_title,
     passes_location,
     title_includes,
