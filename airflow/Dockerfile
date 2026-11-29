@@ -10,6 +10,8 @@ FROM apache/airflow:3.3.2-python3.12
 
 USER root
 RUN python -m venv /opt/jobpipe/venv && chown -R airflow:0 /opt/jobpipe
+# Baked in, not bind-mounted: it has to keep working when the mounts vanish (ADR-040).
+COPY --chmod=755 airflow/bin/mount-guard /usr/local/bin/mount-guard
 USER airflow
 
 COPY --chown=airflow:0 requirements.txt /opt/jobpipe/requirements.txt

@@ -50,6 +50,16 @@ x-airflow-common:
     postgres:
       condition: service_healthy
 
+# Long-running Airflow services start through the mount guard (ADR-040). After
+# a laptop sleeps, Docker Desktop can resume containers with EMPTY bind mounts;
+# the guard then stops the main process so `restart: always` brings the
+# container back, and parks it after 3 failed restarts. The image's own
+# entrypoint (dumb-init -- /entrypoint) is kept, with the guard in between.
+# The healthchecks also run `mount-guard check`, so `docker compose ps` shows
+# the problem as "unhealthy".
+x-guarded-entrypoint: &guarded-entrypoint
+  ["/usr/bin/dumb-init", "--", "/usr/local/bin/mount-guard", "run", "/entrypoint"]
+
 services:
   postgres:
     image: postgres:16
@@ -69,10 +79,11 @@ services:
   airflow-apiserver:
     <<: *airflow-common
     command: api-server
+    entrypoint: *guarded-entrypoint
     ports:
       - "127.0.0.1:8080:8080"
     healthcheck:
-      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      test: ["CMD-SHELL", "mount-guard check && curl --fail http://localhost:8080/api/v2/monitor/health"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -86,8 +97,9 @@ services:
   airflow-scheduler:
     <<: *airflow-common
     command: scheduler
+    entrypoint: *guarded-entrypoint
     healthcheck:
-      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      test: ["CMD-SHELL", 'mount-guard check && airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
       interval: 30s
       timeout: 10s
       retries: 5
@@ -101,8 +113,9 @@ services:
   airflow-dag-processor:
     <<: *airflow-common
     command: dag-processor
+    entrypoint: *guarded-entrypoint
     healthcheck:
-      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      test: ["CMD-SHELL", 'mount-guard check && airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
       interval: 30s
       timeout: 10s
       retries: 5

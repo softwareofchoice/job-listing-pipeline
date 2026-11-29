@@ -1,5 +1,5 @@
 """Daily report: today's ranked list as CSV and a small HTML page (ADR-029),
-with a board-health section (ADR-038).
+with a board-health section (ADR-038) and recent pipeline alerts (ADR-040).
 
     python -m jobpipe.report                       # from data/warehouse.duckdb
     python -m jobpipe.report --top 50
@@ -15,6 +15,11 @@ overwrites (idempotent), and each day's list is kept for comparison.
 
 It only READS the warehouse (read_only=True). Building the tables is dbt's job;
 this step just presents them. Run it after `dbt build` succeeds.
+
+Pipeline alerts come from data/alerts/dt=*/alerts.jsonl, written by the
+Airflow failure callbacks (airflow/dags/jobpipe_alerts.py). The last
+ALERT_DAYS local days are shown, so a failure after yesterday's report (an
+upload, say) still appears in today's.
 """
 from __future__ import annotations
 
@@ -22,10 +27,13 @@ import argparse
 import csv
 import html
 import io
+import json
 import logging
 import os
 import sys
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import duckdb
 
@@ -73,6 +81,55 @@ def fetch(con: duckdb.DuckDBPyConnection, top: int) -> tuple[str, dict, list[dic
     """, [top])
     rows = [dict(zip(COLUMNS, r)) for r in rel.fetchall()]
     return as_of.isoformat(), summary, rows
+
+
+LOCAL_TZ = ZoneInfo("America/Chicago")  # the day boundary the alerts are filed under
+ALERT_DAYS = 3
+
+
+def fetch_alerts(alerts_root: Path, today: date, days: int = ALERT_DAYS) -> list[dict]:
+    """Alerts from the last `days` local days, newest first. A malformed line
+    is skipped (and logged) rather than breaking the report."""
+    alerts = []
+    for i in range(days):
+        path = alerts_root / f"dt={(today - timedelta(days=i)).isoformat()}" / "alerts.jsonl"
+        if not path.exists():
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                alerts.append(json.loads(line))
+            except json.JSONDecodeError:
+                log.warning("skipping malformed alert %s:%d", path, n)
+    alerts.sort(key=lambda a: a.get("at", ""), reverse=True)
+    return alerts
+
+
+def alerts_html(alerts: list[dict], days: int = ALERT_DAYS) -> str:
+    """Shown above the matches: if the pipeline failed, the list below may be
+    stale or partial, and that's the first thing to know."""
+    if not alerts:
+        return ""
+    e = html.escape
+    what = {"task_failed": "task failed", "run_timed_out": "run timed out"}
+    rows = "\n".join(
+        "<tr>"
+        f"<td>{e(str(a.get('at', ''))[:16].replace('T', ' '))}</td>"
+        f"<td>{e(str(a.get('dag_id') or ''))}</td>"
+        f"<td>{e(str(a.get('task_id') or '–'))}</td>"
+        f'<td><span class="status dead">{e(what.get(a.get("kind"), str(a.get("kind"))))}</span></td>'
+        f"<td>{e(str(a.get('reason') or '')[:300])}</td>"
+        "</tr>" for a in alerts)
+    return f"""<h2>Pipeline alerts</h2>
+<div class="meta">{len(alerts)} in the last {days} days (UTC times). Details: the Airflow UI
+(http://localhost:8080) or <code>airflow/logs/</code>. An ingest failure usually means one board
+failed; see Board health below.</div>
+<div class="table"><table>
+<thead><tr><th>When</th><th>DAG</th><th>Task</th><th>What</th><th>Reason</th></tr></thead>
+<tbody>
+{rows}
+</tbody></table></div>"""
 
 
 # Boards that need a look first; healthy and switched-off boards are only counted.
@@ -125,7 +182,7 @@ def to_csv(rows: list[dict]) -> bytes:
     return buf.getvalue().encode()
 
 
-def to_html(as_of: str, summary: dict, rows: list[dict], health: str = "") -> bytes:
+def to_html(as_of: str, summary: dict, rows: list[dict], health: str = "", alerts: str = "") -> bytes:
     """A single self-contained page: no scripts, no external assets. Every
     value from the data is escaped, since titles and URLs come from the
     job boards (untrusted text)."""
@@ -186,6 +243,7 @@ def to_html(as_of: str, summary: dict, rows: list[dict], health: str = "") -> by
 {s['pass_title']} pass the title filter · {s['pass_location']} pass the location filter ·
 {s['stale']} stale (board not fetched recently).
 Parts are 0–100: skills, experience, level, freshness.</div>
+{alerts}
 <div class="table"><table>
 <thead><tr><th class="n">#</th><th class="n">Score</th><th></th><th>Company</th><th>Role</th><th>Location</th>
 <th class="n">Skills</th><th class="n">Exp.</th><th class="n">Level</th><th class="n">Fresh</th></tr></thead>
@@ -204,7 +262,13 @@ def _atomic_write(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def run(db: Path, out_root: Path, top: int) -> Path:
+def run(db: Path, out_root: Path, top: int, alerts_root: Path | None = None,
+        today: date | None = None) -> Path:
+    # data/reports -> data/alerts by default, so tests with a temp out_root
+    # never pick up the real alerts.
+    alerts_root = alerts_root if alerts_root is not None else out_root.parent / "alerts"
+    today = today or datetime.now(LOCAL_TZ).date()
+    alerts = fetch_alerts(alerts_root, today)
     con = duckdb.connect(str(db), read_only=True)
     try:
         as_of, summary, rows = fetch(con, top)
@@ -215,9 +279,9 @@ def run(db: Path, out_root: Path, top: int) -> Path:
     out = out_root / f"dt={as_of}"
     out.mkdir(parents=True, exist_ok=True)
     _atomic_write(out / "top_matches.csv", to_csv(rows))
-    _atomic_write(out / "top_matches.html", to_html(as_of, summary, rows, health))
-    log.info("report for %s: %d matches (%d new) -> %s",
-             as_of, summary["matches"], summary["new_matches"], out)
+    _atomic_write(out / "top_matches.html", to_html(as_of, summary, rows, health, alerts_html(alerts)))
+    log.info("report for %s: %d matches (%d new), %d recent alerts -> %s",
+             as_of, summary["matches"], summary["new_matches"], len(alerts), out)
     return out
 
 
