@@ -51,6 +51,7 @@ Each entry follows the same format:
 | [035](#adr-035-glue-tables-in-terraform-columns-from-a-generated-schema-file) | Glue tables in Terraform, columns from a generated schema file | Accepted | 2026-11-27 |
 | [036](#adr-036-partition-projection-for-the-dt-partitions) | Partition projection for the dt partitions | Accepted | 2026-11-27 |
 | [037](#adr-037-athena-workgroup-with-a-scan-cap-pipeline-may-also-write-curated) | Athena workgroup with a scan cap; pipeline may also write curated/ | Accepted | 2026-11-27 |
+| [038](#adr-038-board-health-derived-from-run-manifests-stale-postings-leave-the-list) | Board health derived from run manifests; stale postings leave the list | Accepted | 2026-11-29 |
 
 Open questions are listed [at the end](#open-questions).
 
@@ -1551,21 +1552,80 @@ billing; raise `athena_bytes_scanned_cutoff` if that's ever legitimate.
 
 ---
 
+## ADR-038: Board health derived from run manifests; stale postings leave the list
+
+**Status:** Accepted, 2026-11-29. Resolves the open question on board health.
+
+**Context.** A board that moves or closes (renamed slug, switched provider)
+fails every day: `ingest` exits 1 and the task is red daily, which hides
+real failures. Its postings never close either, because a failed fetch
+means "unknown", not "closed" (ADR-014), so they kept ranking forever.
+The only record of a failed attempt is the run manifest
+(`data/raw/_runs/dt=*/run_*.json`); a failure writes no raw partition.
+
+**Decision.**
+
+- **History is derived in dbt, not stored.** `stg_raw__runs` reads the run
+  manifests (one row per board per run); `int_board_days` gives each board
+  one outcome per day it was *attempted*: `ok`, `empty` (a successful `[]`),
+  `not_found` (every attempt that day got 404/410) or `error`. Any success
+  that day wins. Days with no run don't exist, so a laptop that was off
+  never counts against a board.
+- **`int_board_health`**, one row per board (from `config/companies.csv`,
+  read by `stg_config__companies`, plus boards seen in raw since removed).
+  It holds trailing streaks over attempted days and a status: `dead` after
+  **3** not-found days in a row or **7** failed days of any kind; `failing`
+  below that; `empty` after **7** empty successes; plus `healthy`,
+  `inactive` (active=false), `never_fetched`, `removed`. Thresholds are dbt
+  vars.
+- **Flag, don't act.** Nothing changes what gets fetched. The daily report
+  gets a *Board health* section; a warn-level dbt test (`warn_dead_boards`)
+  shows WARN in `dbt_build` without failing it. You set `active=false` in
+  `companies.csv`, so the change is reviewed in git (ADR-005).
+- **Stale postings.** SCD2 keeps them current (we never saw them close),
+  but `int_posting_scores` gains `last_seen_date` (the board's last
+  successful fetch), `days_since_last_seen` and `is_stale`
+  (> `stale_after_days`, 7). `mart_top_matches` drops stale postings, which
+  keeps filtering in the mart (ADR-006). This also covers boards you switch
+  off: their postings leave the list a week later.
+- `board_health` is exported to Athena with the other curated tables (ADR-034).
+
+**Alternatives.**
+
+- *A `consecutive_failures` column in companies.csv* (anticipated by
+  ADR-005): the pipeline would rewrite a git-tracked config file daily and
+  race with discovery's appends.
+- *A separate state file:* mutable state outside the raw layer that can be
+  lost or disagree with the manifests.
+- *Auto-quarantine* (ingest skips dead boards, retries weekly) or
+  *auto-edit companies.csv*: hands-off, but ingest would depend on dbt
+  output, and one provider outage could switch off a whole provider.
+- *One threshold for every failure:* treats a renamed board like a provider
+  outage.
+- *Close a dead board's postings in SCD2:* records a closure we never
+  observed, and must be undone if the board comes back.
+
+**Consequences.** A dead board still turns `ingest` red until you switch it
+off, but now the report says which one and why. Health is only as good as
+the manifests: a run that crashes before writing its manifest leaves no
+record of its failures (its successes still count, from the partitions).
+Changing the scoring columns needed the schema file regenerated and a
+`terraform apply` (ADR-035).
+
+---
+
 ## Open questions
 
 Decisions still to make. Each becomes an ADR once decided.
 
-1. **Board health:** automatically set `active=false` after N consecutive
-   failed or empty fetches? Should SCD2 then close that board's postings
-   (ADR-014)?
-2. **Cross-provider duplicates:** the same company on two providers, or the
+1. **Cross-provider duplicates:** the same company on two providers, or the
    same role posted once per city. Dedupe in a mart, or keep and group?
-3. **Compensation:** Lever's `salaryRange` and Ashby's `compensation` are
+2. **Compensation:** Lever's `salaryRange` and Ashby's `compensation` are
    structured, while Greenhouse puts pay in the description text. Extract in
    staging or in Stage 3?
-4. **Incremental SCD2:** at what build time or data size do we switch from a
+3. **Incremental SCD2:** at what build time or data size do we switch from a
    full rebuild to merging new days (ADR-013)?
-5. **Airflow after the laptop sleeps:** on 2026-11-26 Docker Desktop came back
+4. **Airflow after the laptop sleeps:** on 2026-11-26 Docker Desktop came back
    with the containers' bind mounts empty, so the DAG files and repo vanished
    inside them and a run hung for a day until `up -d --force-recreate`. Detect
    it (a healthcheck that the DAG file exists, an alert on runs older than N

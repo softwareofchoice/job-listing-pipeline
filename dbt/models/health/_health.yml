@@ -1,0 +1,28 @@
+version: 2
+
+models:
+  - name: int_board_days
+    description: >
+      One row per board per day ingest tried to fetch it, with the day's
+      outcome: ok, empty, not_found or error (ADR-038).
+    columns:
+      - name: outcome
+        data_tests:
+          - not_null
+          - accepted_values: {arguments: {values: [ok, empty, not_found, error]}}
+
+  - name: int_board_health
+    description: >
+      One row per job board with its failure streaks and a status (ADR-038).
+      Flags boards for you to switch off in companies.csv; never changes
+      what gets fetched.
+    columns:
+      - name: company_slug
+        data_tests: [not_null]
+      - name: status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [healthy, failing, dead, empty, never_fetched, inactive, removed]
+

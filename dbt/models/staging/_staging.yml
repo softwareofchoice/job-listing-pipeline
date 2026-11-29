@@ -13,6 +13,24 @@ models:
       - name: n_postings
         data_tests: [not_null]
 
+  - name: stg_raw__runs
+    description: One row per board per ingest run, from the run manifests (ADR-038), including failures.
+    columns:
+      - name: company_slug
+        data_tests: [not_null]
+      - name: status
+        data_tests:
+          - not_null
+          - accepted_values: {arguments: {values: [ok, failed]}}
+
+  - name: stg_config__companies
+    description: config/companies.csv, the ingestion control table (ADR-005).
+    columns:
+      - name: company_slug
+        data_tests: [not_null]
+      - name: source
+        data_tests: [not_null, {accepted_values: {arguments: {values: [greenhouse, lever, ashby]}}}]
+
   - name: stg_greenhouse__postings
     description: Greenhouse postings per fetch day, in the shared staging schema.
     columns: &posting_columns

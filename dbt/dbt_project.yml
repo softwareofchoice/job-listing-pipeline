@@ -14,6 +14,15 @@ vars:
   # JOBPIPE_RAW_ROOT=s3://<bucket>/raw to read the S3 copy instead (ADR-031).
   raw_root: "{{ env_var('JOBPIPE_RAW_ROOT', 'data/raw') }}"
   max_json_bytes: 67108864  # 64 MB; DuckDB default (16 MB) is too small for big boards (largest seen: ~14 MB). See ADR-021
+  companies_csv: config/companies.csv   # the ingestion control table (ADR-005)
+  # Board health (ADR-038). Counted in ATTEMPTED days: days the pipeline
+  # didn't run never count against a board.
+  board_dead_after_not_found_days: 3      # 404/410: the board probably moved or closed
+  board_dead_after_failed_days: 7         # any failure: 5xx, timeouts usually pass
+  board_warn_after_empty_days: 7          # [] is valid, but a week of it is suspicious
+  # Postings whose board hasn't been fetched successfully for more than this
+  # many days are "stale" and leave the ranked list (still current in SCD2).
+  stale_after_days: 7
 
 # Creates DuckDB's S3 secret, only when raw_root is s3:// (macros/s3_secret.sql).
 on-run-start:
@@ -24,4 +33,6 @@ models:
     staging:
       +materialized: view   # cheap, always reflects the latest raw files
     intermediate:
+      +materialized: view
+    health:
       +materialized: view

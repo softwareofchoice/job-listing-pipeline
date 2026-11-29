@@ -14,6 +14,12 @@ models:
       - name: passes_location
         description: Location hard filter (ADR-023, ADR-026). Never null.
         data_tests: [not_null]
+      - name: last_seen_date
+        description: The posting's board's last successful fetch (ADR-038).
+        data_tests: [not_null]
+      - name: is_stale
+        description: No successful fetch of its board for more than stale_after_days (ADR-038). Never null.
+        data_tests: [not_null]
       - name: score
         data_tests:
           - not_null

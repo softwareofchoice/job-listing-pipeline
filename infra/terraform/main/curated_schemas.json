@@ -67,6 +67,9 @@
       {"name": "first_seen_date", "type": "date"},
       {"name": "days_since_first_seen", "type": "bigint"},
       {"name": "as_of_date", "type": "date"},
+      {"name": "last_seen_date", "type": "date"},
+      {"name": "days_since_last_seen", "type": "bigint"},
+      {"name": "is_stale", "type": "boolean"},
       {"name": "passes_title", "type": "boolean"},
       {"name": "passes_location", "type": "boolean"},
       {"name": "title_includes", "type": "array<string>"},
@@ -103,6 +106,28 @@
       {"name": "years_min", "type": "int"},
       {"name": "first_seen_date", "type": "date"},
       {"name": "posting_key", "type": "string"}
+    ]
+  },
+  "board_health": {
+    "description": "Failure streaks and status per job board (ADR-038)",
+    "dbt_model": "int_board_health",
+    "columns": [
+      {"name": "source", "type": "string"},
+      {"name": "company_slug", "type": "string"},
+      {"name": "company_name", "type": "string"},
+      {"name": "in_config", "type": "boolean"},
+      {"name": "is_active", "type": "boolean"},
+      {"name": "first_attempt_date", "type": "date"},
+      {"name": "last_attempt_date", "type": "date"},
+      {"name": "last_success_date", "type": "date"},
+      {"name": "last_outcome", "type": "string"},
+      {"name": "last_error", "type": "string"},
+      {"name": "last_error_http_status", "type": "int"},
+      {"name": "failed_days_in_a_row", "type": "bigint"},
+      {"name": "not_found_days_in_a_row", "type": "bigint"},
+      {"name": "empty_days_in_a_row", "type": "bigint"},
+      {"name": "status", "type": "string"},
+      {"name": "status_reason", "type": "string"}
     ]
   }
 }
