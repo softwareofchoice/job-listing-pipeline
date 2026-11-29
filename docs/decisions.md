@@ -21,7 +21,7 @@ Each entry follows the same format:
 | [005](#adr-005-companiescsv-is-the-control-table-for-ingestion) | `companies.csv` is the control table for ingestion | Accepted | 2026-11-11 |
 | [006](#adr-006-filter-and-rank-in-the-final-mart-not-at-ingestion) | Filter and rank in the final mart, not at ingestion | Accepted | 2026-11-11 |
 | [007](#adr-007-discover-companies-by-job-title-with-brave-search-weekly) | Discover companies by job title with Brave Search, weekly | Accepted | 2026-11-11 |
-| [008](#adr-008-discovery-safeguards-validation-budget-cap-no-result-storage) | Discovery safeguards: validation, budget cap, no result storage | Accepted | 2026-11-11 |
+| [008](#adr-008-discovery-safeguards-validation-budget-cap-no-result-storage) | Discovery safeguards: validation, budget cap, no result storage | Amended by ADR-039 | 2026-11-11 |
 | [009](#adr-009-secrets-in-a-git-ignored-env-file-loaded-with-python-dotenv) | Secrets in a git-ignored `.env` file, loaded with python-dotenv | Accepted | 2026-11-11 |
 | [010](#adr-010-gzip-compress-raw-responses) | Gzip-compress raw responses | Accepted | 2026-11-11 |
 | [011](#adr-011-dbt-reads-raw-files-directly-schema-on-read) | dbt reads raw files directly (schema on read) | Accepted | 2026-11-16 |
@@ -52,6 +52,7 @@ Each entry follows the same format:
 | [036](#adr-036-partition-projection-for-the-dt-partitions) | Partition projection for the dt partitions | Accepted | 2026-11-27 |
 | [037](#adr-037-athena-workgroup-with-a-scan-cap-pipeline-may-also-write-curated) | Athena workgroup with a scan cap; pipeline may also write curated/ | Accepted | 2026-11-27 |
 | [038](#adr-038-board-health-derived-from-run-manifests-stale-postings-leave-the-list) | Board health derived from run manifests; stale postings leave the list | Accepted | 2026-11-29 |
+| [039](#adr-039-discovery-ranks-boards-by-relevant-postings-only-the-top-few-go-live) | Discovery ranks boards by relevant postings; only the top few go live | Accepted | 2026-11-29 |
 
 Open questions are listed [at the end](#open-questions).
 
@@ -284,7 +285,7 @@ found per run (diminishing returns), or to add title variants.
 
 ## ADR-008: Discovery safeguards: validation, budget cap, no result storage
 
-**Status:** Accepted, 2026-11-11
+**Status:** Accepted, 2026-11-11. Amended by ADR-039 (relevance check, volume limits, exclusion list).
 
 **Context.** Automated discovery writes to the control table and spends money,
 so mistakes there spread into daily ingestion or the bill.
@@ -1614,6 +1615,59 @@ Changing the scoring columns needed the schema file regenerated and a
 
 ---
 
+## ADR-039: Discovery ranks boards by relevant postings; only the top few go live
+
+**Status:** Accepted, 2026-11-29. Resolves the open question on a discovery
+volume limit. Amends ADR-008.
+
+**Context.** The first real dry run (16 queries) would have added 225 boards
+with 23,641 postings to the 10 boards and ~2,900 postings tracked, all
+`active=true`: ingest from ~20 s to ~8 min and 8× the daily raw, dbt and
+Athena volume. A site search only proves a board posted the title once;
+many boards found this way have few or no data roles, and one (jobgether,
+3,621 postings) is an aggregator that reposts other companies' jobs.
+
+**Decision.**
+
+- **Relevance:** validation already downloads each board, so it counts
+  `n_relevant`, the postings whose title passes your title filter (an
+  `include` and no `exclude` in `dbt/seeds/profile_titles.csv`, applied to
+  the lower-cased title exactly as `passes_title` is). A board with **0
+  relevant postings is rejected**.
+- **Ranking:** by `n_relevant` descending; ties by relevant share, then
+  source and slug, so runs are reproducible.
+- **Limits per run:** at most `--max-new` (50) rows are appended, the
+  best-ranked; the rest aren't written and are found again next run. Of
+  those, the top `--activate-top` (5) get `active=true`; the others get
+  `active=false`. Known rows, active or not, are never re-added (ADR-008),
+  so inactive rows are a **review queue**: you set `active=true` in git.
+- **Exclusion list:** `config/discovery_exclude.txt` (`source:slug` or
+  `slug`); listed boards are never fetched or added. Seeded with
+  `lever:jobgether`.
+- **Review columns** in `companies.csv`: `discovered_postings`,
+  `discovered_relevant`, `discovery_flags` (`large` above
+  `--large-postings`, 1,000). Large boards are still added and ranked:
+  it's a hint, not a filter.
+- The manifest records activated, queued, capped, excluded and rejected boards.
+
+**Alternatives.**
+
+- *Everything inactive; you activate:* no automatic growth at all, but every
+  board waits for a review.
+- *Append only the top N:* a tidy file, but the rest cost searches again and
+  you never see the full list.
+- *Rank by relevant share or by total size:* share favors tiny boards (1 of
+  2), size says nothing about data roles.
+- *Drop large boards:* SpaceX and OpenAI are large and may well matter.
+
+**Consequences.** The daily ingest grows by at most 5 boards a week without
+review, and `companies.csv` by at most 50 rows. Ranking by count favors big
+employers, so the top 5 can still be large boards: their `large` flag shows
+it, and you can switch one off. The relevance check reads a dbt seed, so the
+title filter is defined in one place for both discovery and scoring.
+
+---
+
 ## Open questions
 
 Decisions still to make. Each becomes an ADR once decided.
@@ -1630,10 +1684,3 @@ Decisions still to make. Each becomes an ADR once decided.
    inside them and a run hung for a day until `up -d --force-recreate`. Detect
    it (a healthcheck that the DAG file exists, an alert on runs older than N
    hours) or recover automatically?
-5. **Discovery volume limit:** the first real dry run (2026-11-29, 16
-   queries) would add 225 boards and 23,641 postings to today's 10 boards
-   and ~2,900 postings: ingest from ~20 s to ~8 min, and 8× the daily raw and
-   dbt volume. The biggest are likely aggregators (jobgether: 3,621) or
-   giants (SpaceX, Anduril). Limit per run (max new boards), by size
-   (min/max postings), exclude aggregators, or add new boards as
-   `active=false` for review? Held off appending until this is decided.

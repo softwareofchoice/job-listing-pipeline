@@ -1,10 +1,11 @@
 import csv
 import json
+from pathlib import Path
 
 import pytest
 
-from jobpipe.discover import (BraveSearch, build_queries, discover, existing_keys,
-                              parse_board_url)
+from jobpipe.discover import (BraveSearch, TitleRules, build_queries, discover, existing_keys,
+                              load_exclusions, parse_board_url)
 
 
 @pytest.mark.parametrize("url,expected", [
@@ -146,3 +147,110 @@ def test_pagination_stops_when_no_more_results(companies):
     session = FakeSession({LEVER_DE: [["https://jobs.lever.co/a/1"], ["https://jobs.lever.co/b/1"]]}, {})
     run(session, companies, pages=5)
     assert [o for q, o in session.brave_calls if q == LEVER_DE] == [0, 1]
+
+
+# ---------- volume limits (ADR-039) ----------
+
+RULES = TitleRules.load(Path(__file__).resolve().parents[1] / "dbt" / "seeds" / "profile_titles.csv")
+
+
+@pytest.mark.parametrize("title,relevant", [
+    ("Senior Data Engineer", True),
+    ("Analytics Engineer II", True),
+    ("Software Engineer, Data Platform", True),
+    ("Data Engineering Manager", False),     # include matches, exclude (manager) wins
+    ("Data Engineer Intern", False),
+    ("Account Executive", False),
+    ("Backend Engineer", False),
+])
+def test_title_rules_match_the_scoring_filter(title, relevant):
+    assert RULES.relevant(title) is relevant
+
+
+def gh_board(*titles):
+    return (200, {"jobs": [{"title": t} for t in titles], "meta": {}})
+
+
+def lever_board(*titles):
+    return (200, [{"text": t} for t in titles])
+
+
+def ranked_session():
+    """Five new boards found by one Greenhouse and one Lever search."""
+    return FakeSession(
+        search_results={
+            GH_DE: [[f"https://boards.greenhouse.io/{s}/jobs/1" for s in ("big", "mid", "small", "noise")]],
+            LEVER_DE: [["https://jobs.lever.co/lev/1", "https://jobs.lever.co/JobGether/1"]],
+        },
+        boards={
+            "boards/big/": gh_board(*["Data Engineer"] * 3, *["Nurse"] * 1200),   # 3 relevant, large
+            "boards/mid/": gh_board("Data Engineer", "Analytics Engineer"),        # 2 relevant, 100%
+            "boards/small/": gh_board("Data Engineer", "Sales"),                   # 1 relevant
+            "boards/noise/": gh_board("Nurse", "Chef"),                            # 0 relevant
+            "postings/lev": lever_board("Analytics Engineer", "Recruiter"),       # 1 relevant, 50%
+            "postings/JobGether": lever_board(*["Data Engineer"] * 50),           # excluded
+        })
+
+
+def run_limited(session, companies, **kw):
+    search = BraveSearch(session, "key", 100, pause_seconds=0)
+    kw.setdefault("exclusions", {("lever", "jobgether")})
+    return discover(search, session, ["Data Engineer"], companies, 1, False, pause_seconds=0,
+                    rules=RULES, **kw)
+
+
+def test_ranks_by_relevant_count_and_activates_only_the_top_n(companies):
+    m = run_limited(ranked_session(), companies, activate_top=2)
+    order = [(b["company_slug"], b["active"]) for b in m["added"]]
+    # big (3 relevant) > mid (2) > small and lev (1 each, both 50%: the tie
+    # falls to source, then slug, so greenhouse:small comes before lever:lev)
+    assert order == [("big", "true"), ("mid", "true"), ("small", "false"), ("lev", "false")]
+    assert (m["n_activated"], m["n_queued"]) == (2, 2)
+
+
+def test_zero_relevant_is_rejected_and_excluded_boards_are_never_fetched(companies):
+    session = ranked_session()
+    m = run_limited(session, companies)
+    assert {r["slug"]: r["reason"] for r in m["rejected"]} == {"noise": "0 relevant postings (of 2)"}
+    assert m["excluded"] == [{"source": "lever", "slug": "JobGether"}]   # case-insensitive match
+    assert "JobGether" not in json.dumps(m["added"])
+
+
+def test_large_boards_are_flagged_not_dropped(companies):
+    m = run_limited(ranked_session(), companies, large_postings=1000)
+    flags = {b["company_slug"]: b["discovery_flags"] for b in m["added"]}
+    assert flags["big"] == "large" and flags["mid"] == ""
+
+
+def test_max_new_keeps_the_best_and_leaves_the_rest_for_next_run(companies):
+    m = run_limited(ranked_session(), companies, max_new=2, activate_top=1)
+    assert [b["company_slug"] for b in m["added"]] == ["big", "mid"]
+    assert [b["company_slug"] for b in m["capped"]] == ["small", "lev"]
+    # capped boards weren't written, so the next run finds them again
+    again = run_limited(ranked_session(), companies, max_new=2, activate_top=1)
+    assert [b["company_slug"] for b in again["added"]] == ["small", "lev"]
+    assert [b["active"] for b in again["added"]] == ["true", "false"]
+
+
+def test_csv_gets_review_columns_and_queued_rows_are_never_re_added(companies):
+    # the fixture's header predates the review columns: add them, like the migration did
+    lines = companies.read_text().splitlines()
+    lines[0] += ",discovered_postings,discovered_relevant,discovery_flags"
+    companies.write_text("\n".join([lines[0]] + [l + ",,," for l in lines[1:]]) + "\n")
+
+    run_limited(ranked_session(), companies, activate_top=1)
+    rows = {r["company_slug"]: r for r in csv.DictReader(open(companies, newline=""))}
+    assert rows["big"]["active"] == "true" and rows["mid"]["active"] == "false"
+    assert (rows["big"]["discovered_postings"], rows["big"]["discovered_relevant"],
+            rows["big"]["discovery_flags"]) == ("1203", "3", "large")
+    assert rows["stripe"]["discovered_postings"] == ""          # hand-added rows untouched
+
+    m = run_limited(ranked_session(), companies, activate_top=1)  # queued (inactive) rows are known
+    assert m["n_added"] == 0
+
+
+def test_exclusion_file_format(tmp_path):
+    f = tmp_path / "x.txt"
+    f.write_text("# comment\nlever:JobGether  # aggregator\n\nspamco\n")
+    assert load_exclusions(f) == {("lever", "jobgether"), (None, "spamco")}
+    assert load_exclusions(tmp_path / "missing.txt") == set()
