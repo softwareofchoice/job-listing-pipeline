@@ -251,7 +251,6 @@ columns change, `tests/test_export.py` fails until you run
 3. ~~Feature extraction: skills, years of experience, seniority~~ (dictionary audited with an LLM: ADR-019, ADR-020)
 4. ~~Scoring against profile~~
 5. ~~5a: Airflow + Docker~~ · ~~5b: S3 + Terraform~~ · ~~5c: Glue + Athena~~
-6. Viewer website over Athena: [job-pipeline-viewer](https://github.com/softwareofchoice/job-pipeline-viewer), with its read-only IAM user `jobpipe-viewer` (ADR-040)
 
 Raw files are gzipped: inspect one with
 `zcat data/raw/source=lever/dt=2026-11-11/company=zoox/response.json.gz | head -c 500`.
