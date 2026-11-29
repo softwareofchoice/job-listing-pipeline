@@ -1,0 +1,9 @@
+# Boards discovery must never add (ADR-039). One per line:
+#   source:slug   e.g. lever:jobgether
+#   slug          any source
+# Case-insensitive; '#' starts a comment. For a board you already track,
+# set active=false in companies.csv instead.
+
+# Job aggregator: reposts other companies' roles (3,621 postings on 2026-11-29),
+# which would flood the list with duplicates.
+lever:jobgether

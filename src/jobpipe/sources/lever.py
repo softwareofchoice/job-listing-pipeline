@@ -19,3 +19,6 @@ class Lever(Source):
 
     def extract_postings(self, payload):
         return payload
+
+    def title(self, posting):
+        return posting.get("text") or ""  # Lever calls the title "text"

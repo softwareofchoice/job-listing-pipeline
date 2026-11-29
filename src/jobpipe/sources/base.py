@@ -39,6 +39,10 @@ class Source(ABC):
         response untouched; this is only used to count/validate.
         """
 
+    def title(self, posting: dict) -> str:
+        """A posting's job title (used by discovery to judge relevance)."""
+        return posting.get("title") or ""
+
     def company_name(self, payload: Any) -> str | None:
         """Display name from a response, if the provider includes one."""
         return None

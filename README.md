@@ -32,6 +32,15 @@ PYTHONPATH=src .venv/bin/python -m jobpipe.discover             # append new boa
 Default: 16 queries per run (4 titles x 4 hosts, 1 page), capped by
 `--max-queries`. Roughly $0.08 a run at $5 per 1,000 requests.
 
+Volume limits (ADR-039): a board needs at least one posting whose title
+passes your title filter (`dbt/seeds/profile_titles.csv`). Boards are ranked
+by that count of relevant postings; each run appends at most 50
+(`--max-new`), switches on only the top 5 (`--activate-top`) and queues the
+rest with `active=false`. Review the queue in `git diff config/companies.csv`
+(columns `discovered_postings`, `discovered_relevant`, `discovery_flags`)
+and set `active=true` on the ones you want. Boards in
+`config/discovery_exclude.txt` (e.g. aggregators) are never added.
+
 ## Ingestion (daily)
 
 ```
