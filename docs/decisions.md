@@ -53,6 +53,7 @@ Each entry follows the same format:
 | [037](#adr-037-athena-workgroup-with-a-scan-cap-pipeline-may-also-write-curated) | Athena workgroup with a scan cap; pipeline may also write curated/ | Accepted | 2026-11-27 |
 | [038](#adr-038-board-health-derived-from-run-manifests-stale-postings-leave-the-list) | Board health derived from run manifests; stale postings leave the list | Accepted | 2026-11-29 |
 | [039](#adr-039-discovery-ranks-boards-by-relevant-postings-only-the-top-few-go-live) | Discovery ranks boards by relevant postings; only the top few go live | Accepted | 2026-11-29 |
+| [040](#adr-040-airflow-recovers-from-vanished-bind-mounts-time-limits-and-failure-alerts) | Airflow recovers from vanished bind mounts; time limits and failure alerts | Accepted | 2026-11-29 |
 
 Open questions are listed [at the end](#open-questions).
 
@@ -1668,6 +1669,103 @@ title filter is defined in one place for both discovery and scoring.
 
 ---
 
+## ADR-040: Airflow recovers from vanished bind mounts; time limits and failure alerts
+
+**Status:** Accepted, 2026-11-29. Resolves the open question on Airflow after
+the laptop sleeps.
+
+**Context.** On 2026-11-26 the laptop slept and Docker Desktop resumed the
+containers with their **bind mounts empty**: the DAG files and the repo
+disappeared inside them. Every healthcheck still said healthy (they only
+asked Postgres, the API and the job heartbeats), a daily run hung for 27 h,
+and with `max_active_runs=1` it blocked the next day too. The 30-minute
+`execution_timeout` on every task didn't help, because the tasks never
+**started**. `up -d --force-recreate` fixed it by hand. Constraint: portable
+mechanisms only (plain Docker and Airflow), no WSL, systemd or host-OS
+schedulers.
+
+**Decision.**
+
+1. **Detect:** each Airflow healthcheck first runs `mount-guard check`, which
+   fails if the DAG file (`/opt/airflow/dags/jobpipe_daily.py`) or
+   `config/companies.csv` is missing. `docker compose ps` now shows the
+   problem as *unhealthy*.
+2. **Recover:** the long-running Airflow services start as
+   `dumb-init -- mount-guard run /entrypoint <command>`. The guard checks the
+   mounts every 60 s; when they're gone it sends TERM to the main process
+   (KILL 30 s later), the container exits, and `restart: always` starts it
+   again. Docker only restarts on **exit**, never on *unhealthy*, which is
+   why the guard has to stop the process itself.
+   - **Cap:** a start with the mounts still missing exits at once and counts
+     as a failed restart. After 3 in a row the container **parks**: it stays
+     up, unhealthy and idle (no restart loop), and says to run
+     `docker compose -f airflow/docker-compose.yaml up -d --force-recreate`.
+     The counter is in the container's writable layer (`/tmp`), so it
+     survives a restart and resets on a recreate or a healthy start.
+   - The guard is **baked into the image**, not read from the repo, since
+     the repo is the mount that disappears.
+3. **Time limits:** `dagrun_timeout` of 3 h (daily) and 1 h (weekly discovery)
+   as the backstop that ends a run whatever state its tasks are in, so the
+   next scheduled run can start. The existing 30-minute `execution_timeout`
+   per task stays: it gives the precise error when a task does run too long.
+4. **Notify:**
+   - A task's final failure (`on_failure_callback` in the default args) and a
+     run timeout (the DAG's `on_failure_callback`, only when the reason is
+     `timed_out`, so a task failure isn't reported twice) append one JSON line
+     to `data/alerts/dt=<YYYY-MM-DD>/alerts.jsonl` (local Chicago day).
+   - The daily report shows the last 3 days of alerts **above** the matches.
+   - If `JOBPIPE_ALERT_WEBHOOK_URL` is set (environment or `.env`), the alert
+     is POSTed there as `{"text": ..., "content": ...}` (Slack reads `text`,
+     Discord `content`). **Except ingest failures:** ingest exits 1 when any
+     single board fails (ADR-028), which the report's board-health section
+     already explains (ADR-038). Pushing that every day would teach you to
+     ignore the pushes. A run **timeout** is always pushed, and names the
+     task that was unfinished, even when that task is ingest.
+   - The mount guard sends the same webhook when it trips or parks. It reads
+     the URL **at container start**, because once the mounts are gone `.env`
+     is gone too.
+   - Callbacks use only the Python standard library (they run in Airflow's
+     Python, ADR-027) and never raise.
+
+**Alternatives.**
+
+- *Autoheal sidecar:* restarts unhealthy containers, but needs the Docker
+  socket mounted, which is effectively root on the host. It also only
+  restarts, like the guard.
+- *Detect only:* no new moving parts, but a person has to notice and run the
+  recreate, and overnight nobody does.
+- *Host-side watchdog (cron, systemd timer, Task Scheduler, launchd):* could
+  run the full `--force-recreate`, but is different on every OS.
+- *`dagrun_timeout` only / task timeouts only:* the first gives no hint which
+  task hung; the second can't end a run whose tasks never start, which is
+  exactly what happened.
+- *Report only / webhook only / logs only:* a run that never finishes writes
+  no report; a webhook needs setup before anything works; logs are how a
+  27-hour hang went unnoticed.
+
+**Consequences.**
+
+- **Unverified:** whether a container *restart* (as opposed to a recreate)
+  re-attaches a bind mount that Docker Desktop dropped. The cap makes either
+  outcome safe: it either recovers, or parks with a clear message and a push.
+  The next time it happens, the guard's lines in
+  `docker compose -f airflow/docker-compose.yaml logs` show which one it was.
+  If restarts never help, the next step is a host-side recreate, which is
+  OS-specific.
+- When the mounts are gone, Airflow can't load the DAG folder, so the
+  Airflow callbacks can't run either. That case is covered only by the
+  guard's webhook and `docker compose ps`. Without a webhook URL, nothing
+  is pushed.
+- A timed-out daily run is marked failed and skips its remaining tasks:
+  that day has no report, and the next run proceeds.
+- Alerts are an append-only event log under `data/`, like the run manifests.
+  They aren't uploaded to S3.
+- Not covered: the whole Docker Desktop VM stopped, or the laptop off at
+  07:00. With `catchup=False` that day is simply missed (ADR-028); the report
+  shows its date, so a stale report is visible.
+
+---
+
 ## Open questions
 
 Decisions still to make. Each becomes an ADR once decided.
@@ -1679,8 +1777,3 @@ Decisions still to make. Each becomes an ADR once decided.
    staging or in Stage 3?
 3. **Incremental SCD2:** at what build time or data size do we switch from a
    full rebuild to merging new days (ADR-013)?
-4. **Airflow after the laptop sleeps:** on 2026-11-26 Docker Desktop came back
-   with the containers' bind mounts empty, so the DAG files and repo vanished
-   inside them and a run hung for a day until `up -d --force-recreate`. Detect
-   it (a healthcheck that the DAG file exists, an alert on runs older than N
-   hours) or recover automatically?

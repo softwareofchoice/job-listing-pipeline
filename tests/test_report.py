@@ -106,3 +106,39 @@ def test_all_healthy_is_one_line(tmp_path):
     make_db(tmp_path / "w.duckdb", ROWS)
     page = (run(tmp_path / "w.duckdb", tmp_path / "r", top=10) / "top_matches.html").read_text()
     assert "<h2>Board health</h2><div class=\"meta\">2 healthy.</div>" in page
+
+
+def write_alerts(root, day, *alerts, raw_lines=()):
+    import json
+    d = root / f"dt={day}"
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / "alerts.jsonl", "a") as f:
+        for a in alerts:
+            f.write(json.dumps(a) + "\n")
+        for line in raw_lines:
+            f.write(line + "\n")
+
+
+def test_recent_alerts_show_above_the_matches_newest_first(tmp_path):
+    make_db(tmp_path / "w.duckdb", ROWS)
+    alerts = tmp_path / "alerts"
+    write_alerts(alerts, "2026-01-15", {"at": "2026-01-15T13:05:00+00:00", "kind": "task_failed",
+                 "dag_id": "jobpipe_daily", "task_id": "dbt_build", "reason": "exit <1>"},
+                 raw_lines=["{not json"])
+    write_alerts(alerts, "2026-01-13", {"at": "2026-01-13T15:00:00+00:00", "kind": "run_timed_out",
+                 "dag_id": "jobpipe_daily", "task_id": None, "reason": "timed_out"})
+    write_alerts(alerts, "2026-01-10", {"at": "2026-01-10T13:00:00+00:00", "kind": "task_failed",
+                 "dag_id": "jobpipe_daily", "task_id": "too_old", "reason": ""})
+
+    page = (run(tmp_path / "w.duckdb", tmp_path / "reports", top=10, today=date(2026, 1, 15))
+            / "top_matches.html").read_text()
+    section = page[page.index("<h2>Pipeline alerts</h2>"):page.index("<thead><tr><th class=\"n\">#")]
+    assert "2 in the last 3 days" in section            # malformed line and the 5-day-old one skipped
+    assert section.index("dbt_build") < section.index("run timed out")   # newest first
+    assert "exit &lt;1&gt;" in section and "too_old" not in section
+
+
+def test_no_alerts_no_section(tmp_path):
+    make_db(tmp_path / "w.duckdb", ROWS)
+    page = (run(tmp_path / "w.duckdb", tmp_path / "reports", top=10) / "top_matches.html").read_text()
+    assert "Pipeline alerts" not in page

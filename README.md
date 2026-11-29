@@ -191,6 +191,26 @@ docker compose -f airflow/docker-compose.yaml ps        # health of each service
 docker compose -f airflow/docker-compose.yaml down      # stop (keeps run history)
 ```
 
+**When something goes wrong (ADR-040).**
+
+- Failed tasks and timed-out runs are listed under *Pipeline alerts* at the
+  top of the report. To also get a push, set `JOBPIPE_ALERT_WEBHOOK_URL` in
+  `.env` (a Slack or Discord incoming webhook). Ingest failures aren't pushed:
+  they're usually one board, shown under *Board health*.
+- Runs end after 3 h (daily) or 1 h (discovery) whatever happened, so a hung
+  run can't block the next day.
+- After the laptop sleeps, Docker Desktop can resume the containers with their
+  bind mounts empty. A guard in each Airflow container notices within a
+  minute and restarts the container. If 3 restarts don't bring the files back,
+  it stops trying (`ps` shows *unhealthy*, the logs and the webhook say
+  so). Then recreate the containers:
+
+  ```bash
+  docker compose -f airflow/docker-compose.yaml up -d --force-recreate
+  ```
+
+  To see what the guard did: `docker compose -f airflow/docker-compose.yaml logs | grep mount-guard`.
+
 Run the report by hand: `PYTHONPATH=src .venv/bin/python -m jobpipe.report`.
 
 ## S3 data lake (Stage 5b: S3 + Terraform)

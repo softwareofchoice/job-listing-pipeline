@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# mount-guard: notice when the container's bind mounts have gone empty, and
+# let Docker's own restart policy recover (ADR-040).
+#
+#   mount-guard check            exit 1 (and list them) if any sentinel file is missing.
+#                                Used by every Airflow healthcheck.
+#   mount-guard run CMD [ARGS]   check at start, start a background watcher, then
+#                                `exec CMD`. Used as the containers' entrypoint:
+#                                  dumb-init -- mount-guard run /entrypoint <command>
+#
+# Why this exists: after a laptop sleeps, Docker Desktop can resume containers
+# with their bind mounts empty. Airflow keeps "running" (healthchecks pass),
+# but can't see its DAG files or the repo, and runs hang.
+#
+# Docker restarts a container only when its main process EXITS, never because
+# it's "unhealthy". So the watcher stops the main process when the mounts
+# vanish, and `restart: always` brings the container back.
+#
+# This file is baked into the image (Dockerfile), NOT read from the repo: the
+# repo is the bind mount that disappears.
+#
+# Restart cap: if the mounts are still missing at startup, the start counts as
+# a failed restart. After JOBPIPE_GUARD_MAX_RESTARTS of those in a row the
+# container "parks": it stays up (unhealthy, idle) instead of restart-looping,
+# and says that it needs `docker compose ... up -d --force-recreate`. The
+# counter lives in the container's writable layer, so it survives a restart
+# and is reset by a recreate or a healthy start.
+set -u
+
+SENTINELS=${JOBPIPE_MOUNT_SENTINELS:-/opt/airflow/dags/jobpipe_daily.py:/opt/jobpipe/project/config/companies.csv}
+INTERVAL=${JOBPIPE_GUARD_INTERVAL:-60}        # seconds between checks
+GRACE=${JOBPIPE_GUARD_GRACE:-30}              # seconds between TERM and KILL
+MAX_RESTARTS=${JOBPIPE_GUARD_MAX_RESTARTS:-3}
+STATE_DIR=${JOBPIPE_GUARD_STATE:-/tmp/jobpipe-mount-guard}
+ENV_FILE=${JOBPIPE_GUARD_ENV_FILE:-/opt/jobpipe/project/.env}
+RECREATE_CMD="docker compose -f airflow/docker-compose.yaml up -d --force-recreate"
+
+log() { echo "mount-guard[$(hostname)]: $*" >&2; }
+
+missing() {
+    local IFS=: p
+    for p in $SENTINELS; do [ -e "$p" ] || echo "$p"; done
+}
+
+# The webhook URL is read ONCE at startup: once the mounts are gone, .env is
+# gone too. A real environment variable wins over the file (ADR-009).
+webhook_url() {
+    if [ -n "${JOBPIPE_ALERT_WEBHOOK_URL:-}" ]; then echo "$JOBPIPE_ALERT_WEBHOOK_URL"; return; fi
+    [ -r "$ENV_FILE" ] || return 0
+    sed -n 's/^[[:space:]]*JOBPIPE_ALERT_WEBHOOK_URL[[:space:]]*=[[:space:]]*//p' "$ENV_FILE" \
+        | tail -n 1 | sed -e 's/^["'\'']//' -e 's/["'\'']$//'
+}
+
+notify() {  # best effort: never fail because the alert couldn't be sent
+    [ -n "${WEBHOOK:-}" ] || return 0
+    local body
+    body=$(python3 -c 'import json, sys; m = sys.argv[1]; print(json.dumps({"text": m, "content": m}))' "$1") || return 0
+    curl -fsS -m 10 -H 'Content-Type: application/json' --data "$body" "$WEBHOOK" >/dev/null 2>&1 \
+        || log "could not send the webhook alert"
+}
+
+case "${1:-}" in
+check)
+    gone=$(missing)
+    [ -z "$gone" ] && exit 0
+    echo "bind mount missing, not found: $(echo $gone)" >&2
+    exit 1
+    ;;
+run)
+    shift
+    [ $# -gt 0 ] || { log "usage: mount-guard run CMD [ARGS...]"; exit 2; }
+    mkdir -p "$STATE_DIR"
+    WEBHOOK=$(webhook_url)
+    gone=$(missing)
+    if [ -n "$gone" ]; then
+        n=$(( $(cat "$STATE_DIR/failed_starts" 2>/dev/null || echo 0) + 1 ))
+        echo "$n" > "$STATE_DIR/failed_starts"
+        if [ "$n" -gt "$MAX_RESTARTS" ]; then
+            msg="$(hostname): bind mounts still missing after $MAX_RESTARTS restarts ($(echo $gone)). Parked: not starting Airflow. Fix with: $RECREATE_CMD"
+            log "$msg"
+            notify "jobpipe: $msg"
+            # Stay up (and unhealthy) instead of restart-looping; exit cleanly on docker stop.
+            trap 'exit 0' TERM INT
+            while :; do sleep 3600 & wait $!; done
+        fi
+        log "mounts missing at start ($(echo $gone)); exiting so Docker restarts the container ($n/$MAX_RESTARTS)"
+        exit 1
+    fi
+    rm -f "$STATE_DIR/failed_starts"
+
+    main_pid=$$   # `exec` below keeps this PID, so the watcher knows whom to stop
+    (
+        trap - TERM INT
+        while sleep "$INTERVAL"; do
+            kill -0 "$main_pid" 2>/dev/null || exit 0   # main process ended on its own
+            gone=$(missing)
+            [ -z "$gone" ] && continue
+            msg="$(hostname): bind mounts disappeared ($(echo $gone)). Restarting the container."
+            log "$msg"
+            notify "jobpipe: $msg"
+            kill -TERM "$main_pid" 2>/dev/null
+            sleep "$GRACE"
+            kill -KILL "$main_pid" 2>/dev/null
+            exit 0
+        done
+    ) &
+    exec "$@"
+    ;;
+*)
+    echo "usage: mount-guard check | mount-guard run CMD [ARGS...]" >&2
+    exit 2
+    ;;
+esac

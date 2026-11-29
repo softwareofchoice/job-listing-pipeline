@@ -59,3 +59,19 @@ def test_tasks_use_the_pipeline_venv_not_airflows_python(bag):
     for dag in bag.dags.values():
         for task in dag.tasks:
             assert task.bash_command.startswith("/opt/jobpipe/venv/bin/")
+
+
+def test_hung_runs_time_out_and_failures_alert(bag):
+    # ADR-040: a run that never starts its tasks still ends, so the next day can run
+    from datetime import timedelta
+    assert bag.dags["jobpipe_daily"].dagrun_timeout == timedelta(hours=3)
+    assert bag.dags["jobpipe_weekly_discovery"].dagrun_timeout == timedelta(hours=1)
+    for dag in bag.dags.values():
+        assert [cb.__name__ for cb in _callbacks(dag.on_failure_callback)] == ["on_run_failure"]
+        for task in dag.tasks:
+            assert task.execution_timeout == timedelta(minutes=30)
+            assert [cb.__name__ for cb in _callbacks(task.on_failure_callback)] == ["on_task_failure"]
+
+
+def _callbacks(cb):
+    return cb if isinstance(cb, list) else [cb]

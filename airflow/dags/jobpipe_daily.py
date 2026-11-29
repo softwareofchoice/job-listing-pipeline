@@ -41,7 +41,7 @@ from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import DAG
 from airflow.timetables.trigger import CronTriggerTimetable
 
-from jobpipe_common import DEFAULT_ARGS, HOME, TASK_ENV, TZ, VENV
+from jobpipe_common import DAILY_RUN_TIMEOUT, DEFAULT_ARGS, HOME, TASK_ENV, TZ, VENV, on_run_failure
 
 with DAG(
     dag_id="jobpipe_daily",
@@ -50,6 +50,8 @@ with DAG(
     start_date=TZ.datetime(2026, 11, 1),
     catchup=False,
     max_active_runs=1,
+    dagrun_timeout=DAILY_RUN_TIMEOUT,          # ADR-040
+    on_failure_callback=on_run_failure,   # alerts only on timeout; tasks report themselves
     default_args=DEFAULT_ARGS,
     doc_md=__doc__,
     tags=["jobpipe"],
