@@ -33,9 +33,11 @@ def make_db(path, rows, boards=None):
         seniority varchar, why varchar, posting_url varchar, skill_score double,
         experience_score double, level_score double, freshness_score double,
         matched_skills varchar[], missing_required_skills varchar[], years_min int,
-        first_seen_date date, posting_key varchar)""")
+        first_seen_date date, posting_key varchar,
+        pay_label varchar, pay_source varchar, pay_note varchar)""")
     if rows:
-        con.executemany("insert into mart_top_matches values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        rows = [r if len(r) == 20 else (*r, None, None, None) for r in rows]
+        con.executemany("insert into mart_top_matches values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     con.close()
 
 
@@ -142,3 +144,16 @@ def test_no_alerts_no_section(tmp_path):
     make_db(tmp_path / "w.duckdb", ROWS)
     page = (run(tmp_path / "w.duckdb", tmp_path / "reports", top=10) / "top_matches.html").read_text()
     assert "Pipeline alerts" not in page
+
+
+def test_pay_column_marks_text_ranges(tmp_path):
+    rows = [(*ROWS[0], "$150K–$190K", "text", "2 ranges in text (span of all)"),
+            (*ROWS[1], "£60K–£70K", "structured", None)]
+    make_db(tmp_path / "w.duckdb", rows)
+    out = run(tmp_path / "w.duckdb", tmp_path / "r", top=10)
+    page = (out / "top_matches.html").read_text()
+    assert '<span title="2 ranges in text (span of all)">$150K–$190K</span><div class="why">from text</div>' in page
+    assert "<span>£60K–£70K</span></td>" in page
+    with open(out / "top_matches.csv") as f:
+        got = {r["company_slug"]: (r["pay"], r["pay_source"]) for r in csv.DictReader(f)}
+    assert got == {"acme": ("$150K–$190K", "text"), "beta": ("£60K–£70K", "structured")}

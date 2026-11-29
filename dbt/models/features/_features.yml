@@ -52,3 +52,14 @@ models:
         data_tests:
           - accepted_values:
               arguments: {values: [title, years, none]}
+
+  - name: int_posting_pay
+    description: >
+      Pay per posting version, from the provider's structured field or, failing
+      that, a $ range in the description text (ADR-042). Display only.
+    data_tests:
+      - unique_combination_of_columns:
+          arguments: {columns: [posting_version_key]}
+    columns:
+      - name: pay_source
+        data_tests: [{accepted_values: {arguments: {values: [structured, text]}}}]

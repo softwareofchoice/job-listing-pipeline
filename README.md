@@ -121,6 +121,9 @@ One row per posting **version** in `int_posting_features`:
   `years_min` / `years_max` summarize them (ADR-017).
 - **Seniority** from title keywords, falling back to years (ADR-018), with
   `seniority_source` saying which rule decided.
+- **Pay** (`int_posting_pay`, ADR-042): the provider's structured salary
+  (Lever, Ashby) or a `$X - $Y` range from the description (`pay_source`),
+  with sanity rules noted in `pay_note`. Shown in the report, not scored.
 
 Which skills do data-engineering postings ask for?
 

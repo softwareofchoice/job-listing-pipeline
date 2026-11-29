@@ -38,7 +38,8 @@
    One definition, used by both incremental models. #}
 {% macro tracked_columns() -%}
     {{ return(['title', 'department', 'team', 'location_raw', 'locations_raw',
-               'workplace_type', 'employment_type', 'description_text']) }}
+               'workplace_type', 'employment_type', 'description_text',
+               'pay_min', 'pay_max', 'pay_currency', 'pay_period']) }}  {#- pay: ADR-042 -#}
 {%- endmacro %}
 
 {% macro attributes_hash(prefix='') -%}

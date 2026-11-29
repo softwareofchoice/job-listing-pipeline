@@ -23,6 +23,13 @@ select
     missing_required_skills,
     years_min,
     first_seen_date,
+    -- pay (ADR-042): shown, not scored
+    pay_label,
+    pay_source,
+    pay_note,
+    pay_min_yearly,
+    pay_max_yearly,
+    pay_currency,
     posting_key
 from {{ ref('int_posting_scores') }}
 where passes_title and passes_location and not is_stale

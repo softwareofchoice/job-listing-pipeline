@@ -55,6 +55,7 @@ Each entry follows the same format:
 | [039](#adr-039-discovery-ranks-boards-by-relevant-postings-only-the-top-few-go-live) | Discovery ranks boards by relevant postings; only the top few go live | Accepted | 2026-11-29 |
 | [040](#adr-040-airflow-recovers-from-vanished-bind-mounts-time-limits-and-failure-alerts) | Airflow recovers from vanished bind mounts; time limits and failure alerts | Accepted | 2026-11-29 |
 | [041](#adr-041-parse-each-raw-day-once-incremental-observations-and-attributes) | Parse each raw day once: incremental observations and attributes | Accepted | 2026-11-29 |
+| [042](#adr-042-pay-structured-fields-in-staging-text-ranges-as-a-feature-shown-not-scored) | Pay: structured fields in staging, text ranges as a feature; shown, not scored | Accepted | 2026-11-29 |
 
 Open questions are listed [at the end](#open-questions).
 
@@ -1867,12 +1868,86 @@ carried each full description once per posting per day.
 
 ---
 
+## ADR-042: Pay: structured fields in staging, text ranges as a feature; shown, not scored
+
+**Status:** Accepted, 2026-11-29. Resolves the open question on compensation.
+
+**Context.** Measured on 2026-11-29 (5,470 current postings):
+
+| Source | Structured field | A `$` range in the text |
+|---|---|---|
+| Ashby | 67% (`compensation.summaryComponents`; Salary plus equity, commission, bonus) | 8% |
+| Lever | 31% (`salaryRange`: yearly, hourly, bi-weekly) | 29% |
+| Greenhouse | none | 47% (US pay-transparency laws) |
+
+Of the 118 postings passing the title filter, 60 had a `$` range in the text.
+Both kinds of source have errors: a Lever posting gives $290K–$322K as
+*bi-weekly*, and an Ashby posting gives $0.00–$0.01 an hour.
+
+**Decision.**
+
+- **Staging** reads the structured fields into `pay_min`, `pay_max`,
+  `pay_currency` and `pay_period` (year, month, week, biweek, day, hour). For
+  Ashby, that's the first component of type `Salary`; equity, commission and
+  bonus are ignored. Greenhouse gets nulls. Reading fields is staging's job
+  (ADR-011).
+- **The four columns are tracked attributes** (ADR-013): a pay edit counts as
+  a new version, like a title edit.
+- **`int_posting_pay`** (feature model, one row per version) picks:
+  - `pay_source = 'structured'` when the field is present and plausible;
+  - otherwise `'text'`: `$X - $Y` ranges in the description, where the first
+    amount has a `$` and both have a comma group or a K, so they look yearly.
+    The span covers all ranges found (pay tiers by location are common), and
+    `pay_note` counts them. A currency code right after a range (`USD`,
+    `CAD`, `AUD`, `SGD`, `NZD`) is kept; otherwise the currency is unknown and
+    shown as `$`.
+  - Sanity rules, each recorded in `pay_note`: annualize (hour ×2,080, day
+    ×260, week ×52, bi-week ×26, month ×12). A non-yearly amount that would
+    exceed 3M a year but is itself a plausible salary is treated as yearly
+    ("period corrected"). Anything under 10K a year is a placeholder and is
+    ignored, so the text can still supply pay.
+- **Shown, not scored:** `pay_label` (`$150K–$190K`, `£60K–£70K`,
+  `$62.98–$110.58/hr`) in the mart and the report. Ranges from text are
+  marked "from text". The score doesn't change (ADR-006).
+
+**Measured after:** 3,018 of 5,470 current postings (55%) have pay: 1,162
+structured, 1,856 from text. One period was corrected and one placeholder
+ignored.
+
+**Alternatives.**
+
+- *Everything in the Stage 3 feature model:* one place for all pay logic,
+  but staging would have to pass provider JSON through, against "staging
+  extracts typed fields".
+- *Structured only:* reliable, but no pay for Greenhouse, which has most of
+  the postings.
+- *A score component, or a minimum-pay filter:* a regex can pick up the wrong
+  number, and about half of postings have no pay at all, which says nothing
+  about the job. As a filter, a bad match would hide a good job silently.
+
+**Consequences.**
+
+- **Not flagged: on-target earnings (OTE).** Databricks and Anthropic say
+  "the expected salary range for non-commissionable roles or on-target
+  earnings for commissionable roles" in *every* posting, so a mention says
+  nothing about the role (1,161 of 5,470 postings mention OTE). For sales
+  roles a text range may include commission. Few pass the title filter.
+- Text ranges are base-salary ranges as written. Bonus or equity sentences
+  ("bonus up to $10,000") aren't ranges, so they're skipped. Hourly ranges
+  written without commas ("$45 - $60 an hour") are deliberately not read.
+- Adding tracked columns changed every posting's hash. Existing warehouses
+  need `python -m jobpipe.rebuild` (ADR-041). The new columns are in the
+  Athena tables too: `curated_schemas.json` was regenerated, so run
+  `terraform apply`.
+- `pay_min_yearly` / `pay_max_yearly` are there to compare postings. If pay
+  should ever influence ranking, that's a new decision on top of these
+  columns.
+
+---
+
 ## Open questions
 
 Decisions still to make. Each becomes an ADR once decided.
 
 1. **Cross-provider duplicates:** the same company on two providers, or the
    same role posted once per city. Dedupe in a mart, or keep and group?
-2. **Compensation:** Lever's `salaryRange` and Ashby's `compensation` are
-   structured, while Greenhouse puts pay in the description text. Extract in
-   staging or in Stage 3?
