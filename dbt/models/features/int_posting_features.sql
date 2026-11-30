@@ -93,8 +93,18 @@ select
     end                                                      as seniority_source,
     coalesce(s.skills_required, [])                          as skills_required,
     coalesce(s.skills_preferred, [])                         as skills_preferred,
-    coalesce(s.skills_unspecified, [])                       as skills_unspecified
+    coalesce(s.skills_unspecified, [])                       as skills_unspecified,
+    -- pay (ADR-042): display only, not part of the score
+    pay.pay_min,
+    pay.pay_max,
+    pay.pay_currency,
+    pay.pay_period,
+    pay.pay_source,
+    pay.pay_note,
+    pay.pay_min_yearly,
+    pay.pay_max_yearly
 from versions as v
 left join title_level as t using (posting_version_key)
 left join experience  as e using (posting_version_key)
 left join skills      as s using (posting_version_key)
+left join {{ ref('int_posting_pay') }} as pay using (posting_version_key)

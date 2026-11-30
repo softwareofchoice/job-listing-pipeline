@@ -88,6 +88,29 @@ def write_companies(path: Path, fetches: dict, inactive: set = frozenset()) -> N
     path.write_text("\n".join(lines) + "\n")
 
 
+def dbt_vars(tmp: Path, raw_root: str | None = None, extra_vars: dict | None = None) -> dict:
+    return {"raw_root": raw_root or str(tmp / "raw"), "companies_csv": str(tmp / "companies.csv"),
+            **(extra_vars or {})}
+
+
+def run_dbt(tmp: Path, *args: str, name: str = "test", raw_root: str | None = None,
+            env: dict | None = None, extra_vars: dict | None = None) -> None:
+    """Run one dbt command (e.g. "build", or "run", "-s", "...") against
+    tmp/<name>.duckdb, reading tmp/raw unless raw_root says otherwise."""
+    result = subprocess.run(
+        [str(DBT) if DBT.exists() else "dbt", *args,
+         "--project-dir", "dbt", "--profiles-dir", "dbt",
+         "--target-path", str(tmp / f"target_{name}"),
+         "--vars", json.dumps(dbt_vars(tmp, raw_root, extra_vars))],
+        cwd=REPO, env=dbt_env(tmp, name, env), capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout[-4000:]
+
+
+def dbt_env(tmp: Path, name: str = "test", env: dict | None = None) -> dict:
+    return {**os.environ, **(env or {}),
+            "JOBPIPE_DUCKDB_PATH": str(tmp / f"{name}.duckdb"), "DBT_LOG_PATH": str(tmp / "logs")}
+
+
 def build_warehouse(tmp: Path, fetches: dict, raw_root: str | None = None,
                     env: dict | None = None, name: str = "test",
                     inactive: set = frozenset(), extra_vars: dict | None = None) -> duckdb.DuckDBPyConnection:
@@ -96,15 +119,5 @@ def build_warehouse(tmp: Path, fetches: dict, raw_root: str | None = None,
     s3:// copy of tmp/raw)."""
     write_raw(tmp / "raw", fetches)
     write_companies(tmp / "companies.csv", fetches, inactive)
-    db = tmp / f"{name}.duckdb"
-    result = subprocess.run(
-        [str(DBT) if DBT.exists() else "dbt", "build",
-         "--project-dir", "dbt", "--profiles-dir", "dbt",
-         "--target-path", str(tmp / f"target_{name}"),
-         "--vars", json.dumps({"raw_root": raw_root or str(tmp / "raw"),
-                               "companies_csv": str(tmp / "companies.csv"), **(extra_vars or {})})],
-        cwd=REPO, env={**os.environ, **(env or {}),
-                       "JOBPIPE_DUCKDB_PATH": str(db), "DBT_LOG_PATH": str(tmp / "logs")},
-        capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout[-4000:]
-    return duckdb.connect(str(db), read_only=True)
+    run_dbt(tmp, "build", name=name, raw_root=raw_root, env=env, extra_vars=extra_vars)
+    return duckdb.connect(str(tmp / f"{name}.duckdb"), read_only=True)

@@ -27,7 +27,7 @@ select
     company                                                        as company_slug,
     j ->> '$.id'                                                   as posting_id,
     dt,
-    trim(j ->> '$.text')                                           as title,
+    {{ clean_title("j ->> '$.text'") }}                                           as title,
     j ->> '$.categories.department'                                as department,
     j ->> '$.categories.team'                                      as team,
     j ->> '$.categories.location'                                  as location_raw,
@@ -41,5 +41,18 @@ select
     to_timestamp((j ->> '$.createdAt')::bigint / 1000)             as published_at,
     null::timestamptz                                              as source_updated_at,
     j ->> '$.hostedUrl'                                            as posting_url,
+    -- Structured pay (ADR-042): salaryRange, when the company publishes it.
+    json_extract(j, '$.salaryRange.min')::double                   as pay_min,
+    json_extract(j, '$.salaryRange.max')::double                   as pay_max,
+    upper(json_extract_string(j, '$.salaryRange.currency'))        as pay_currency,
+    case json_extract_string(j, '$.salaryRange.interval')
+        when 'per-year-salary'  then 'year'
+        when 'per-month-salary' then 'month'
+        when 'per-week-salary'  then 'week'
+        when 'bi-week-salary'   then 'biweek'
+        when 'per-day-wage'     then 'day'
+        when 'per-hour-wage'    then 'hour'
+        else json_extract_string(j, '$.salaryRange.interval')       -- unknown: keep as-is
+    end                                                            as pay_period,
     {{ normalize_whitespace('full_text') }}                        as description_text
 from with_text

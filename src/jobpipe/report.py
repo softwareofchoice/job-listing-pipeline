@@ -43,6 +43,7 @@ COLUMNS = [
     "rank", "score", "is_new", "company_slug", "title", "location_match", "seniority",
     "years_min", "skill_score", "experience_score", "level_score", "freshness_score",
     "matched_skills", "missing_required_skills", "first_seen_date", "why", "posting_url",
+    "pay", "pay_source", "pay_note", "n_postings", "also_in",
 ]
 
 
@@ -65,6 +66,9 @@ def fetch(con: duckdb.DuckDBPyConnection, top: int) -> tuple[str, dict, list[dic
                                    and first_seen_date = as_of_date)
             from int_posting_scores
         """).fetchone()))
+    # The list has one row per role (ADR-043); several matching postings can
+    # be one role posted in several cities.
+    summary["roles"] = con.execute("select count(*) from mart_top_matches").fetchone()[0]
 
     rel = con.execute(f"""
         select
@@ -73,7 +77,9 @@ def fetch(con: duckdb.DuckDBPyConnection, top: int) -> tuple[str, dict, list[dic
             m.skill_score, m.experience_score, m.level_score, m.freshness_score,
             array_to_string(m.matched_skills, ', ')          as matched_skills,
             array_to_string(m.missing_required_skills, ', ') as missing_required_skills,
-            m.first_seen_date, m.why, m.posting_url
+            m.first_seen_date, m.why, m.posting_url,
+            m.pay_label, m.pay_source, m.pay_note,
+            m.n_postings, array_to_string(m.also_in, '; ') as also_in
         from mart_top_matches as m
         join int_posting_scores as s using (posting_key)
         order by m.rank
@@ -182,6 +188,38 @@ def to_csv(rows: list[dict]) -> bytes:
     return buf.getvalue().encode()
 
 
+def roles_note(s: dict) -> str:
+    roles = s.get("roles")
+    return "" if roles is None or roles == s["matches"] else f", listed as {roles} roles"
+
+
+def also_in_note(r: dict, show: int = 3) -> str:
+    """One row per role (ADR-043): where else the same role is posted."""
+    places = [p for p in (r.get("also_in") or "").split("; ") if p]
+    extra = (r.get("n_postings") or 1) - 1
+    if extra < 1:
+        return ""
+    e = html.escape
+    if places:
+        text = "also in " + ", ".join(e(p) for p in places[:show])
+        if len(places) > show:
+            text += f" (+{len(places) - show})"
+    else:
+        text = f"{extra} more posting{'s' if extra > 1 else ''}, same location"
+    return f'<div class="why">{text}</div>'
+
+
+def pay_cell(r: dict) -> str:
+    """Pay is display-only (ADR-042). A range read from the description text
+    is marked, since a regex can pick up the wrong number."""
+    e = html.escape
+    if not r.get("pay"):
+        return '<span class="why">–</span>'
+    title = f' title="{e(r["pay_note"])}"' if r.get("pay_note") else ""
+    mark = '<div class="why">from text</div>' if r.get("pay_source") == "text" else ""
+    return f'<span{title}>{e(r["pay"])}</span>{mark}'
+
+
 def to_html(as_of: str, summary: dict, rows: list[dict], health: str = "", alerts: str = "") -> bytes:
     """A single self-contained page: no scripts, no external assets. Every
     value from the data is escaped, since titles and URLs come from the
@@ -203,14 +241,15 @@ def to_html(as_of: str, summary: dict, rows: list[dict], health: str = "", alert
             f'<td>{"<span class=new>new</span>" if r["is_new"] else ""}</td>'
             f"<td>{e(r['company_slug'])}</td>"
             f"<td>{link}<div class=why>{e(r['why'] or '')}</div></td>"
-            f"<td>{e(r['location_match'] or '')}</td>"
+            f"<td>{e(r['location_match'] or '')}{also_in_note(r)}</td>"
+            f"<td>{pay_cell(r)}</td>"
             f'<td class="n">{part(r["skill_score"])}</td>'
             f'<td class="n">{part(r["experience_score"])}</td>'
             f'<td class="n">{part(r["level_score"])}</td>'
             f'<td class="n">{part(r["freshness_score"])}</td>'
             "</tr>")
     if not body:
-        body.append('<tr><td colspan="10" class="empty">No postings pass both filters today.</td></tr>')
+        body.append('<tr><td colspan="11" class="empty">No postings pass both filters today.</td></tr>')
 
     s = summary
     page = f"""<!doctype html>
@@ -239,13 +278,13 @@ def to_html(as_of: str, summary: dict, rows: list[dict], health: str = "", alert
   .status.empty, .status.failing {{ color: #d97706; }}
 </style></head><body>
 <h1>Top matches · {e(as_of)}</h1>
-<div class="meta">{s['matches']} matches ({s['new_matches']} new) out of {s['current_postings']} open postings ·
+<div class="meta">{s['matches']} matches ({s['new_matches']} new){roles_note(s)} out of {s['current_postings']} open postings ·
 {s['pass_title']} pass the title filter · {s['pass_location']} pass the location filter ·
 {s['stale']} stale (board not fetched recently).
 Parts are 0–100: skills, experience, level, freshness.</div>
 {alerts}
 <div class="table"><table>
-<thead><tr><th class="n">#</th><th class="n">Score</th><th></th><th>Company</th><th>Role</th><th>Location</th>
+<thead><tr><th class="n">#</th><th class="n">Score</th><th></th><th>Company</th><th>Role</th><th>Location</th><th>Pay</th>
 <th class="n">Skills</th><th class="n">Exp.</th><th class="n">Level</th><th class="n">Fresh</th></tr></thead>
 <tbody>
 {chr(10).join(body)}

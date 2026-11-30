@@ -254,6 +254,15 @@ select
     experience_score,
     level_score,
     freshness_score,
+    pay_min,
+    pay_max,
+    pay_currency,
+    pay_period,
+    pay_source,
+    pay_note,
+    pay_min_yearly,
+    pay_max_yearly,
+    {{ pay_label('pay_min', 'pay_max', 'pay_currency', 'pay_period') }}       as pay_label,
     round(100 * (
           weight_skill      * coalesce(skill_score,      unknown_part_score)
         + weight_experience * coalesce(experience_score, unknown_part_score)

@@ -54,6 +54,9 @@ Each entry follows the same format:
 | [038](#adr-038-board-health-derived-from-run-manifests-stale-postings-leave-the-list) | Board health derived from run manifests; stale postings leave the list | Accepted | 2026-11-29 |
 | [039](#adr-039-discovery-ranks-boards-by-relevant-postings-only-the-top-few-go-live) | Discovery ranks boards by relevant postings; only the top few go live | Accepted | 2026-11-29 |
 | [040](#adr-040-airflow-recovers-from-vanished-bind-mounts-time-limits-and-failure-alerts) | Airflow recovers from vanished bind mounts; time limits and failure alerts | Accepted | 2026-11-29 |
+| [041](#adr-041-parse-each-raw-day-once-incremental-observations-and-attributes) | Parse each raw day once: incremental observations and attributes | Accepted | 2026-11-29 |
+| [042](#adr-042-pay-structured-fields-in-staging-text-ranges-as-a-feature-shown-not-scored) | Pay: structured fields in staging, text ranges as a feature; shown, not scored | Accepted | 2026-11-29 |
+| [043](#adr-043-one-row-per-role-in-the-ranked-list-per-city-copies-grouped) | One row per role in the ranked list; per-city copies grouped | Accepted | 2026-11-29 |
 
 Open questions are listed [at the end](#open-questions).
 
@@ -1766,14 +1769,246 @@ schedulers.
 
 ---
 
+## ADR-041: Parse each raw day once: incremental observations and attributes
+
+**Status:** Accepted, 2026-11-29. Resolves the open question on incremental
+SCD2. Amends ADR-011 (dbt no longer re-reads every raw file on every build)
+and ADR-013 (SCD2's input).
+
+**Context.** The open question asked *when* to switch SCD2 to incremental.
+Measuring answered it: **now**. With 22 active boards (about 5,500 postings
+a day), a build over 30 simulated days of raw data ran **out of memory** under
+the 3 GB DuckDB limit (ADR-021). Without a limit it took 31 s at 30 days,
+79 s at 90 and 157 s at 180, growing linearly. The cause wasn't SCD2's joins:
+even a single pass that only hashed each posting ran out of memory at 90
+days. Every build re-parsed **every** gzipped JSON file, cleaned its HTML, and
+carried each full description once per posting per day.
+
+**Decision.**
+
+- **`int_posting_observations`** (incremental table): one narrow row per
+  posting per successful fetch day: `posting_key, source, company_slug,
+  posting_id, dt, attributes_hash`. Each build parses only the days from the
+  latest loaded day minus `incremental_lookback_days` (2), so a same-day
+  re-run of ingest replaces that day. Strategy `delete+insert` with
+  `unique_key='dt'`.
+- **`int_posting_attributes`** (incremental, append-only): the tracked
+  attributes once per `(posting_key, attributes_hash)`, i.e. once per version.
+  It parses only the days on which a new version first appeared, listed as
+  literal dates.
+- **SCD2 stays a full rebuild**, but over the narrow observations. It joins
+  the attributes once per version at the very end. Its logic is unchanged
+  (ADR-013, ADR-014): on today's data the new tables are row-for-row
+  identical to the old ones, all the way to `mart_top_matches`.
+- **Windows are literal dates, worked out at compile time** (`run_query`).
+  DuckDB then skips other `dt=` folders before opening them: 2 days out of
+  180 read in 3.5 s.
+- **Tests moved off the all-days view.** The provider staging views and
+  `int_postings__daily` read every raw day, so a test on them parses all of
+  history. Their checks (not-null, accepted values, reconciliation with fetch
+  metadata, one row per posting per day, leftover HTML) now run on the two
+  incremental tables, where every distinct posting state appears exactly
+  once.
+- **Batched rebuild:** `python -m jobpipe.rebuild` replays history 7 fetch
+  days at a time (`load_from` / `load_until` vars; `--full-refresh` on the
+  first batch) with 2 DuckDB threads, then runs a normal `dbt build`. A plain
+  `dbt build --full-refresh` would parse all of history at once again.
+
+**Measured** (22 boards, 180 days simulated by repeating today's files):
+
+| | Before | After |
+|---|---|---|
+| Daily build, 180 days of history | out of memory | 29 s (SCD2 10 s) |
+| Full rebuild, 180 days | out of memory | 9.6 min, 27 batches of ~15 s |
+| Warehouse file | n/a | 62 MB |
+
+**What the measurements ruled out along the way:**
+
+- *`unique_key` of (source, company_slug, dt):* dbt-duckdb turns a
+  multi-column key into `delete ... using <new rows> where ...`, and its
+  memory grew with the table until batch 16 of a rebuild failed. With the
+  single key `dt` it generates `where dt in (select dt from <new rows>)`, and
+  batches stayed at ~15 s. It's equivalent here because raw partitions are
+  only written on success and never deleted, so reloading a day brings back
+  every board-day it had.
+- *`preserve_insertion_order=false`:* recommended by DuckDB's error message,
+  but here it made the first batch fail more often, not less. Not used.
+- *4 threads during rebuild batches:* passed 5 of 5 times run directly, but
+  failed now and then inside dbt. 2 threads never failed. Daily builds keep 4:
+  they read only ~3 days.
+
+**Alternatives.**
+
+- *Incremental SCD2 too (merge new days into the history):* scales furthest,
+  but it's the trickiest SQL: late or re-run days need care, and a bug
+  quietly corrupts history until you backfill. Unnecessary while the full
+  SCD2 rebuild over narrow rows takes 10 s at 180 days.
+- *Parquet silver layer written by Python:* fast reads and Athena-friendly,
+  but parsing would move out of dbt, leaving field extraction in two places.
+- *More memory and 1 thread:* works today (6 min at 90 days), but grows
+  linearly and would hit the 30-minute task timeout at roughly 450 days.
+
+**Consequences.**
+
+- **Upgrading an existing warehouse:** the first build after this change
+  finds the two tables missing and loads all history in one query, which can
+  run out of memory. Run `python -m jobpipe.rebuild` once instead (pause the
+  daily DAG while it runs: DuckDB allows a single writer).
+- A normal `dbt build` now has state: the two incremental tables. Changing
+  how staging parses or what's hashed needs `python -m jobpipe.rebuild`. A
+  plain `--full-refresh` works for short histories only.
+- `int_postings__daily` stays, as a view for ad-hoc queries. Filter it on
+  `dt`, or it reads all of history.
+- SCD2's timeline still grows with postings × fetch days (ADR-013). At about
+  10 s for 180 days it's far from a limit. Revisit (incremental SCD2) if it
+  approaches the 30-minute task timeout or the memory limit.
+- The simulation repeats one day's files, so it has no posting turnover.
+  Real history has more distinct postings, and so more attribute rows and a
+  longer timeline. The parse cost per day, which was the bottleneck, is the
+  same either way.
+
+---
+
+## ADR-042: Pay: structured fields in staging, text ranges as a feature; shown, not scored
+
+**Status:** Accepted, 2026-11-29. Resolves the open question on compensation.
+
+**Context.** Measured on 2026-11-29 (5,470 current postings):
+
+| Source | Structured field | A `$` range in the text |
+|---|---|---|
+| Ashby | 67% (`compensation.summaryComponents`; Salary plus equity, commission, bonus) | 8% |
+| Lever | 31% (`salaryRange`: yearly, hourly, bi-weekly) | 29% |
+| Greenhouse | none | 47% (US pay-transparency laws) |
+
+Of the 118 postings passing the title filter, 60 had a `$` range in the text.
+Both kinds of source have errors: a Lever posting gives $290K–$322K as
+*bi-weekly*, and an Ashby posting gives $0.00–$0.01 an hour.
+
+**Decision.**
+
+- **Staging** reads the structured fields into `pay_min`, `pay_max`,
+  `pay_currency` and `pay_period` (year, month, week, biweek, day, hour). For
+  Ashby, that's the first component of type `Salary`; equity, commission and
+  bonus are ignored. Greenhouse gets nulls. Reading fields is staging's job
+  (ADR-011).
+- **The four columns are tracked attributes** (ADR-013): a pay edit counts as
+  a new version, like a title edit.
+- **`int_posting_pay`** (feature model, one row per version) picks:
+  - `pay_source = 'structured'` when the field is present and plausible;
+  - otherwise `'text'`: `$X - $Y` ranges in the description, where the first
+    amount has a `$` and both have a comma group or a K, so they look yearly.
+    The span covers all ranges found (pay tiers by location are common), and
+    `pay_note` counts them. A currency code right after a range (`USD`,
+    `CAD`, `AUD`, `SGD`, `NZD`) is kept; otherwise the currency is unknown and
+    shown as `$`.
+  - Sanity rules, each recorded in `pay_note`: annualize (hour ×2,080, day
+    ×260, week ×52, bi-week ×26, month ×12). A non-yearly amount that would
+    exceed 3M a year but is itself a plausible salary is treated as yearly
+    ("period corrected"). Anything under 10K a year is a placeholder and is
+    ignored, so the text can still supply pay.
+- **Shown, not scored:** `pay_label` (`$150K–$190K`, `£60K–£70K`,
+  `$62.98–$110.58/hr`) in the mart and the report. Ranges from text are
+  marked "from text". The score doesn't change (ADR-006).
+
+**Measured after:** 3,018 of 5,470 current postings (55%) have pay: 1,162
+structured, 1,856 from text. One period was corrected and one placeholder
+ignored.
+
+**Alternatives.**
+
+- *Everything in the Stage 3 feature model:* one place for all pay logic,
+  but staging would have to pass provider JSON through, against "staging
+  extracts typed fields".
+- *Structured only:* reliable, but no pay for Greenhouse, which has most of
+  the postings.
+- *A score component, or a minimum-pay filter:* a regex can pick up the wrong
+  number, and about half of postings have no pay at all, which says nothing
+  about the job. As a filter, a bad match would hide a good job silently.
+
+**Consequences.**
+
+- **Not flagged: on-target earnings (OTE).** Databricks and Anthropic say
+  "the expected salary range for non-commissionable roles or on-target
+  earnings for commissionable roles" in *every* posting, so a mention says
+  nothing about the role (1,161 of 5,470 postings mention OTE). For sales
+  roles a text range may include commission. Few pass the title filter.
+- Text ranges are base-salary ranges as written. Bonus or equity sentences
+  ("bonus up to $10,000") aren't ranges, so they're skipped. Hourly ranges
+  written without commas ("$45 - $60 an hour") are deliberately not read.
+- Adding tracked columns changed every posting's hash. Existing warehouses
+  need `python -m jobpipe.rebuild` (ADR-041). The new columns are in the
+  Athena tables too: `curated_schemas.json` was regenerated, so run
+  `terraform apply`.
+- `pay_min_yearly` / `pay_max_yearly` are there to compare postings. If pay
+  should ever influence ranking, that's a new decision on top of these
+  columns.
+
+---
+
+## ADR-043: One row per role in the ranked list; per-city copies grouped
+
+**Status:** Accepted, 2026-11-29. Resolves the open question on duplicates.
+
+**Context.** Measured on 2026-11-29 (5,470 current postings, 22 boards):
+
+- **Across providers: none.** No company is on two providers, and no
+  description longer than 500 characters appears on two boards.
+- **Within a board: common.** 454 titles are posted more than once, which
+  is 1,317 postings or 863 extra copies (16%). In 421 of those groups every
+  copy has a different location, i.e. one role posted per city. Databricks
+  posts "Solutions Architect" 19 times.
+- **In your list: rare.** Of 118 postings passing the title filter, 22 are
+  extra copies, and almost all of them fail the location filter. The top list
+  had 10 postings and 10 different roles.
+
+The copies are real, separate postings: each opens and closes on its own,
+and each says something about demand in its city.
+
+**Decision.**
+
+- **`mart_top_matches` has one row per role**: postings with the same board
+  and the same title (lower-cased, whitespace collapsed) that pass both
+  filters and aren't stale. The best-scoring one represents the role (same
+  tie-breaks as the ranking). New columns: `n_postings`, `also_in` (the
+  other copies' locations, best first) and `group_posting_keys`. The rank
+  counts roles.
+- **Only the mart groups.** History, features, skill counts and
+  `int_posting_scores` keep every posting (ADR-006), so SCD2 still sees each
+  copy open and close on its own.
+- The report shows "also in Seattle, NYC (+2)" under the location. The
+  summary line adds "listed as N roles" when matches fold into fewer rows.
+- **Titles are whitespace-normalized in staging** (collapse runs of spaces and
+  non-breaking spaces). Found while testing this: 41 titles had double or
+  non-breaking spaces, which made `\bdata engineer` miss and would have kept
+  copies apart.
+- **A warn-level test** flags a company that's active on two providers
+  (`warn_company_on_two_providers`). Nothing is merged across providers: it
+  doesn't happen today, and a name match isn't proof.
+
+**Alternatives.**
+
+- *Keep every posting, add a "same role in N other places" column:*
+  simplest, but the list would repeat a role once per passing city.
+- *Dedupe in an intermediate model, before features and scoring:* smaller
+  tables, but the per-city postings open and close separately, so SCD2 and
+  close detection would get muddy, and skill-demand counts would change
+  meaning.
+- *Group by description text instead of title:* catches retitled copies,
+  but one company's boilerplate makes different roles look alike, and a
+  per-city copy often differs only in its pay tier.
+
+**Consequences.** Today this changes nothing visible: the 10 matches are 10
+roles. It's a guard for the day you widen the location filter (two cities,
+remote anywhere), when the same role would otherwise fill the list. Copies
+whose titles differ ("Data Engineer – NYC" vs. "Data Engineer – Austin")
+aren't grouped. If that shows up, strip a trailing location from the title in
+the role key. The title normalization changed every posting's hash, so
+existing warehouses need `python -m jobpipe.rebuild` (ADR-041), and
+`terraform apply` for the new Athena columns.
+
+---
+
 ## Open questions
 
-Decisions still to make. Each becomes an ADR once decided.
-
-1. **Cross-provider duplicates:** the same company on two providers, or the
-   same role posted once per city. Dedupe in a mart, or keep and group?
-2. **Compensation:** Lever's `salaryRange` and Ashby's `compensation` are
-   structured, while Greenhouse puts pay in the description text. Extract in
-   staging or in Stage 3?
-3. **Incremental SCD2:** at what build time or data size do we switch from a
-   full rebuild to merging new days (ADR-013)?
+None right now. New ones go here, and become ADRs once decided.

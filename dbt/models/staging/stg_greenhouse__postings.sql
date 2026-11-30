@@ -16,7 +16,7 @@ select
     company                                                      as company_slug,
     j ->> '$.id'                                                 as posting_id,
     dt,
-    trim(j ->> '$.title')                                        as title,
+    {{ clean_title("j ->> '$.title'") }}                                        as title,
     j ->> '$.departments[0].name'                                as department,
     null::varchar                                                as team,
     j ->> '$.location.name'                                      as location_raw,
@@ -29,5 +29,11 @@ select
     (j ->> '$.first_published')::timestamptz                     as published_at,
     (j ->> '$.updated_at')::timestamptz                          as source_updated_at,
     j ->> '$.absolute_url'                                       as posting_url,
+    -- No structured pay field. Pay often appears in the description text,
+    -- which int_posting_pay extracts (ADR-042).
+    null::double                                                 as pay_min,
+    null::double                                                 as pay_max,
+    null::varchar                                                as pay_currency,
+    null::varchar                                                as pay_period,
     {{ html_to_text("j ->> '$.content'", double_escaped=true) }} as description_text
 from postings

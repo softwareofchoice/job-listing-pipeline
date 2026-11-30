@@ -15,6 +15,13 @@ vars:
   raw_root: "{{ env_var('JOBPIPE_RAW_ROOT', 'data/raw') }}"
   max_json_bytes: 67108864  # 64 MB; DuckDB default (16 MB) is too small for big boards (largest seen: ~14 MB). See ADR-021
   companies_csv: config/companies.csv   # the ingestion control table (ADR-005)
+  # Incremental loading of raw days (ADR-041). Each build reloads this many
+  # days before the latest loaded one, so a same-day re-run of ingest (or a
+  # late file) replaces those days. The jobpipe.rebuild helper sets
+  # load_from / load_until to replay history in batches.
+  incremental_lookback_days: 2
+  load_from: null
+  load_until: null
   # Board health (ADR-038). Counted in ATTEMPTED days: days the pipeline
   # didn't run never count against a board.
   board_dead_after_not_found_days: 3      # 404/410: the board probably moved or closed

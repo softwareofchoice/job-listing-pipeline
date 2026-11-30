@@ -21,6 +21,10 @@
       {"name": "workplace_type", "type": "string"},
       {"name": "employment_type", "type": "string"},
       {"name": "description_text", "type": "string"},
+      {"name": "pay_min", "type": "double"},
+      {"name": "pay_max", "type": "double"},
+      {"name": "pay_currency", "type": "string"},
+      {"name": "pay_period", "type": "string"},
       {"name": "published_at", "type": "timestamp"},
       {"name": "posting_url", "type": "string"}
     ]
@@ -45,7 +49,15 @@
       {"name": "seniority_source", "type": "string"},
       {"name": "skills_required", "type": "array<string>"},
       {"name": "skills_preferred", "type": "array<string>"},
-      {"name": "skills_unspecified", "type": "array<string>"}
+      {"name": "skills_unspecified", "type": "array<string>"},
+      {"name": "pay_min", "type": "double"},
+      {"name": "pay_max", "type": "double"},
+      {"name": "pay_currency", "type": "string"},
+      {"name": "pay_period", "type": "string"},
+      {"name": "pay_source", "type": "string"},
+      {"name": "pay_note", "type": "string"},
+      {"name": "pay_min_yearly", "type": "double"},
+      {"name": "pay_max_yearly", "type": "double"}
     ]
   },
   "posting_scores": {
@@ -81,6 +93,15 @@
       {"name": "experience_score", "type": "double"},
       {"name": "level_score", "type": "double"},
       {"name": "freshness_score", "type": "double"},
+      {"name": "pay_min", "type": "double"},
+      {"name": "pay_max", "type": "double"},
+      {"name": "pay_currency", "type": "string"},
+      {"name": "pay_period", "type": "string"},
+      {"name": "pay_source", "type": "string"},
+      {"name": "pay_note", "type": "string"},
+      {"name": "pay_min_yearly", "type": "double"},
+      {"name": "pay_max_yearly", "type": "double"},
+      {"name": "pay_label", "type": "string"},
       {"name": "score", "type": "double"},
       {"name": "why", "type": "string"}
     ]
@@ -105,6 +126,15 @@
       {"name": "missing_required_skills", "type": "array<string>"},
       {"name": "years_min", "type": "int"},
       {"name": "first_seen_date", "type": "date"},
+      {"name": "pay_label", "type": "string"},
+      {"name": "pay_source", "type": "string"},
+      {"name": "pay_note", "type": "string"},
+      {"name": "pay_min_yearly", "type": "double"},
+      {"name": "pay_max_yearly", "type": "double"},
+      {"name": "pay_currency", "type": "string"},
+      {"name": "n_postings", "type": "bigint"},
+      {"name": "also_in", "type": "array<string>"},
+      {"name": "group_posting_keys", "type": "array<string>"},
       {"name": "posting_key", "type": "string"}
     ]
   },

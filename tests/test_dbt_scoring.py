@@ -138,8 +138,11 @@ def test_freshness_uses_first_seen_not_provider_date(wh):
 
 
 def test_mart_contains_only_passing_postings_ranked_by_score(wh):
-    rows = wh.execute("select rank, posting_key, score from mart_top_matches order by rank").fetchall()
-    assert {r[1].split(":")[-1] for r in rows} == {"GOOD", "CHI", "BARE", "USR", "SD",
-                                                   "USORCA", "CITIES", "REMIN", "BARELIST"}
-    assert [r[0] for r in rows] == list(range(1, 10))
+    # One row per role (ADR-043): several of these share a title on one
+    # board, so the passing postings are spread over the groups.
+    rows = wh.execute("select rank, group_posting_keys, score from mart_top_matches order by rank").fetchall()
+    assert {k.split(":")[-1] for r in rows for k in r[1]} == {"GOOD", "CHI", "BARE", "USR", "SD",
+                                                              "USORCA", "CITIES", "REMIN", "BARELIST"}
+    assert sum(len(r[1]) for r in rows) == 9          # each passing posting in exactly one group
+    assert [r[0] for r in rows] == list(range(1, len(rows) + 1))
     assert [r[2] for r in rows] == sorted((r[2] for r in rows), reverse=True)
