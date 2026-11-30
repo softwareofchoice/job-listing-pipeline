@@ -56,6 +56,9 @@ select
     m.experience_score,
     m.level_score,
     m.freshness_score,
+    m.size_score,
+    m.employees,          -- company size (ADR-044)
+    m.size_status,
     m.matched_skills,
     m.missing_required_skills,
     m.years_min,

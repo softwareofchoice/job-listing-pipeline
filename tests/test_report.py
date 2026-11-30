@@ -35,11 +35,12 @@ def make_db(path, rows, boards=None):
         matched_skills varchar[], missing_required_skills varchar[], years_min int,
         first_seen_date date, posting_key varchar,
         pay_label varchar, pay_source varchar, pay_note varchar,
-        n_postings int, also_in varchar[])""")
+        n_postings int, also_in varchar[], size_score double, employees double)""")
     if rows:
         rows = [r + (None,) * (20 - len(r)) if len(r) < 20 else r for r in rows]
-        rows = [r if len(r) == 22 else (*r, 1, []) for r in rows]
-        con.executemany("insert into mart_top_matches values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        rows = [r if len(r) >= 22 else (*r, 1, []) for r in rows]
+        rows = [r if len(r) == 24 else (*r, None, None) for r in rows]
+        con.executemany("insert into mart_top_matches values (" + ",".join("?" * 24) + ")", rows)
     con.close()
 
 
@@ -179,3 +180,16 @@ def test_summary_explains_when_postings_fold_into_fewer_roles():
     from jobpipe.report import roles_note
     assert roles_note({"matches": 12, "roles": 9}) == ", listed as 9 roles"
     assert roles_note({"matches": 9, "roles": 9}) == ""
+
+
+def test_company_size_shown_under_company_and_as_a_part(tmp_path):
+    rows = [(*ROWS[0], None, None, None, 1, [], 1.0, 812.0), (*ROWS[1], None, None, None, 1, [], None, None)]
+    make_db(tmp_path / "w.duckdb", rows)
+    out = run(tmp_path / "w.duckdb", tmp_path / "r", top=10)
+    page = (out / "top_matches.html").read_text()
+    assert '<td>acme<div class="why">~812 employees</div></td>' in page
+    assert '<td>beta<div class="why">size unknown</div></td>' in page
+    assert '<th class="n">Size</th>' in page and '<td class="n">100</td></tr>' in page
+    with open(out / "top_matches.csv") as f:
+        got = {r["company_slug"]: (r["size_score"], r["employees"]) for r in csv.DictReader(f)}
+    assert got == {"acme": ("1.0", "812.0"), "beta": ("", "")}

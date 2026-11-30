@@ -15,6 +15,13 @@ vars:
   raw_root: "{{ env_var('JOBPIPE_RAW_ROOT', 'data/raw') }}"
   max_json_bytes: 67108864  # 64 MB; DuckDB default (16 MB) is too small for big boards (largest seen: ~14 MB). See ADR-021
   companies_csv: config/companies.csv   # the ingestion control table (ADR-005)
+  # Company size from Diffbot (ADR-044). Kept apart from raw_root so the
+  # job-board models never read these files. Local only: not uploaded to S3.
+  enrichment_root: "{{ env_var('JOBPIPE_ENRICHMENT_ROOT', 'data/enrichment') }}"
+  # A lookup by NAME (no company_domain) only counts if the names match and
+  # Diffbot's match score is at least this. Lookups by domain must return a
+  # company whose homepage is that domain.
+  size_min_name_match_score: 0.9
   # Incremental loading of raw days (ADR-041). Each build reloads this many
   # days before the latest loaded one, so a same-day re-run of ingest (or a
   # late file) replaces those days. The jobpipe.rebuild helper sets
@@ -43,3 +50,11 @@ models:
       +materialized: view
     health:
       +materialized: view
+
+seeds:
+  jobpipe:
+    # Always recreate seed tables instead of truncate-and-reload. Seeds are
+    # tiny, and a reload into an existing table fails when a seed gains a
+    # column (it did: profile_settings, ADR-044) until someone runs
+    # `dbt seed --full-refresh` by hand. With this, the daily build just works.
+    +full_refresh: true

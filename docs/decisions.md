@@ -57,6 +57,7 @@ Each entry follows the same format:
 | [041](#adr-041-parse-each-raw-day-once-incremental-observations-and-attributes) | Parse each raw day once: incremental observations and attributes | Accepted | 2026-11-29 |
 | [042](#adr-042-pay-structured-fields-in-staging-text-ranges-as-a-feature-shown-not-scored) | Pay: structured fields in staging, text ranges as a feature; shown, not scored | Accepted | 2026-11-29 |
 | [043](#adr-043-one-row-per-role-in-the-ranked-list-per-city-copies-grouped) | One row per role in the ranked list; per-city copies grouped | Accepted | 2026-11-29 |
+| [044](#adr-044-company-size-from-diffbot-by-domain-weekly-a-score-part-for-200-1000-employees) | Company size from Diffbot by domain, weekly; a score part for 200–1,000 employees | Accepted | 2026-11-30 |
 
 Open questions are listed [at the end](#open-questions).
 
@@ -2006,6 +2007,101 @@ aren't grouped. If that shows up, strip a trailing location from the title in
 the role key. The title normalization changed every posting's hash, so
 existing warehouses need `python -m jobpipe.rebuild` (ADR-041), and
 `terraform apply` for the new Athena columns.
+
+---
+
+## ADR-044: Company size from Diffbot by domain, weekly; a score part for 200–1,000 employees
+
+**Status:** Accepted, 2026-11-30. Amends ADR-024 (a fifth score part) and
+ADR-005 (`companies.csv` gains `company_domain`).
+
+**Context.** You want postings from companies of about 200–1,000 employees
+ranked higher. None of the three job-board APIs says how big a company is
+(no size or headcount field in any raw response), so the number has to come
+from somewhere else. Open postings aren't a usable estimate: Linear (~100
+people) and Discord (~800) both had 30 openings on 2026-11-29.
+
+**Decision.**
+
+- **Source: Diffbot's Knowledge Graph Enhance API** (`GET
+  kg.diffbot.com/kg/v3/enhance?type=Organization`), which returns a match
+  score and an organization with `nbEmployees` and `nbEmployeesMin` /
+  `nbEmployeesMax`. Free plan: 10,000 credits a month, 25 credits per entity,
+  about 400 lookups a month.
+- **Key: a new `company_domain` column** in `config/companies.csv`, filled
+  by hand. Lookups go by `url=<domain>`; a blank domain falls back to
+  `name=<company_name>`. 18 of the 22 active boards were filled in. `xai`,
+  `extend`, `arcadia` and `distributed-spectrum` were left blank on purpose,
+  because their slugs are ambiguous and a wrong domain would silently attach
+  another company's size. Discovery leaves the column empty for new boards.
+- **Step: `python -m jobpipe.enrich`**, after `discover` in the weekly DAG
+  (`all_done`). It looks up active companies never looked up, last looked up
+  over 90 days ago, or whose lookup key changed (you filled in a domain).
+  Safeguards, like discovery's (ADR-008):
+  - at most 20 calls a run (500 credits), 13 s apart (the free plan allows 5 a
+    minute);
+  - 401, 402, 403 or 429 stop the run;
+  - exit 99 ("skipped") without `DIFFBOT_TOKEN`.
+  - The token travels in the URL (Diffbot's API), so it's scrubbed from every
+    URL and error message the step logs or stores.
+- **Storage: raw layer rules (ADR-002), separate root:**
+  `data/enrichment/source=diffbot/dt=*/company=*/response.json.gz` plus
+  `_metadata.json`. Under `data/raw/` its metadata would be read as job-board
+  fetches by board health and close detection.
+- **dbt:** `stg_diffbot__organizations` reads every lookup.
+  `int_company_size` takes each company's latest successful lookup and
+  decides whether to trust it (`size_status`):
+  - by domain, the match's homepage must be that domain (or a subdomain of
+    it);
+  - by name, the names must match (ignoring case and punctuation) *and* the
+    score must be at least `size_min_name_match_score` (0.9);
+  - otherwise `rejected_*`, `no_match` or `no_count`.
+  `employees` is `nbEmployees`, or the middle of min/max. The reader returns
+  an empty table when there are no enrichment files yet, so a fresh setup
+  still builds.
+- **Score part `size_score`** in `int_posting_scores`: 1.0 inside
+  `[size_min_employees, size_max_employees]` (200, 1,000), minus
+  `size_penalty_per_doubling` (0.5) for each doubling outside. Unknown size
+  counts as `unknown_part_score` (0.5), like any other unknown part.
+  `weight_size` is 10, equal to freshness. All four live in
+  `profile_settings`. Each score row also carries the window it was computed
+  with, so daily Athena snapshots stay comparable after a change.
+- **Seeds always full-refresh** (`+full_refresh: true`). `profile_settings`
+  gained columns, and dbt's truncate-and-reload of an existing seed table
+  fails when the CSV has more columns than the table.
+
+**Alternatives.**
+
+- *People Data Labs:* match by domain, name or LinkedIn; about 100 free
+  lookups a month; a no-match is free. A good fit. Diffbot was chosen for its
+  larger free allowance.
+- *Apollo:* best employee-count accuracy in one public benchmark, but its
+  free credits are counted per year and the API is built for sales
+  prospecting.
+- *Sizes typed in by hand, or estimated from open postings:* free, but either
+  they don't grow with discovery, or the estimate is too rough.
+- *A hard filter on size:* a wrong count from the provider would hide a
+  company silently (ADR-006).
+- *Matching by name only:* "Extend", "Arcadia" and "Linear" are common
+  words. A domain is the reliable key.
+
+**Consequences.**
+
+- **Unverified until the first real call** (this environment couldn't reach
+  Diffbot): the exact response shape (`data[0].score`, `data[0].entity`), the
+  scale of `score` (assumed 0–1, which only matters for name lookups), and
+  whether `url=` takes a bare domain. A shape mismatch shows up as
+  `no_count` or `rejected_*` in `int_company_size`, not as wrong sizes.
+- Diffbot's terms on storing results weren't confirmed. Check the live terms
+  page before relying on the stored responses long-term.
+- Until sizes arrive, every posting gets the same neutral size part: scores
+  move toward the middle, but rankings don't change.
+- Sizes are refreshed every 90 days, so a fast-growing company can sit
+  outside its true band for a quarter. Changing the window or weight needs
+  only a `dbt build`, not a new lookup, because the raw employee count is
+  stored, not an in-window flag.
+- `data/enrichment/` isn't uploaded to S3. The sizes reach Athena through
+  `posting_scores` and `top_matches`.
 
 ---
 

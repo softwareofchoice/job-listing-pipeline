@@ -11,12 +11,17 @@
   fetched successfully for more than stale_after_days, so we no longer know
   it's open.
 
-  Score (ADR-024): a weighted sum of four 0-1 parts, scaled to 0-100.
+  Score (ADR-024): a weighted sum of five 0-1 parts, scaled to 0-100.
     skill_score       share of the posting's skill "mass" you have
     experience_score  1 if years asked <= yours, minus a penalty per extra year
     level_score       from profile_level_fit
     freshness_score   halves every N days since we FIRST SAW it (ADR-025)
-  A part that can't be computed (no skills or years found) is stored as null
+    size_score        1 if the company's employee count is inside
+                      [size_min_employees, size_max_employees], minus
+                      size_penalty_per_doubling for each doubling outside
+                      (ADR-044). Measured in doublings, so 2,000 vs a 1,000
+                      ceiling costs the same as 100 vs a 200 floor.
+  A part that can't be computed (no skills or years found, size unknown) is stored as null
   and counts as `unknown_part_score` (0.5) in the total, neither helping nor
   sinking the posting.
 
@@ -204,6 +209,16 @@ parts as (
             else greatest(0.0, 1.0 - st.years_penalty_per_year * (p.years_min - st.years_experience))
         end                                                                   as experience_score,
         lf.fit                                                                as level_score,
+        cs.employees,
+        coalesce(cs.size_status, 'not_looked_up')                             as size_status,
+        case
+            when cs.employees is null then null
+            when cs.employees < st.size_min_employees
+                then greatest(0.0, 1.0 - st.size_penalty_per_doubling * log2(st.size_min_employees / greatest(cs.employees, 1)))
+            when cs.employees > st.size_max_employees
+                then greatest(0.0, 1.0 - st.size_penalty_per_doubling * log2(cs.employees / st.size_max_employees))
+            else 1.0
+        end                                                                   as size_score,
         a.as_of_date,
         a.as_of_date - p.first_seen_date                                      as days_since_first_seen,
         power(0.5, (a.as_of_date - p.first_seen_date) / st.freshness_half_life_days) as freshness_score,
@@ -218,6 +233,7 @@ parts as (
     join locations as l using (posting_version_key)
     left join skills as s using (posting_version_key)
     left join {{ ref('profile_level_fit') }} as lf using (seniority)
+    left join {{ ref('int_company_size') }} as cs on cs.company_slug = p.company_slug
     left join {{ ref('int_board_health') }} as h
       on h.source = p.source and h.company_slug = p.company_slug
     cross join settings as st
@@ -254,6 +270,13 @@ select
     experience_score,
     level_score,
     freshness_score,
+    employees,
+    size_status,
+    size_score,
+    -- the window this score was computed with: daily snapshots stay
+    -- comparable after you change it (ADR-044)
+    size_min_employees,
+    size_max_employees,
     pay_min,
     pay_max,
     pay_currency,
@@ -268,7 +291,8 @@ select
         + weight_experience * coalesce(experience_score, unknown_part_score)
         + weight_level      * coalesce(level_score,      unknown_part_score)
         + weight_freshness  * freshness_score
-    ) / (weight_skill + weight_experience + weight_level + weight_freshness), 1)      as score,
+        + weight_size       * coalesce(size_score,       unknown_part_score)
+    ) / (weight_skill + weight_experience + weight_level + weight_freshness + weight_size), 1) as score,
     -- One-line "why" for the ranked list.
     concat_ws(' · ',
         case when skill_score is null then 'skills: none found'
@@ -280,6 +304,8 @@ select
              else years_min || '+ yrs' || case when years_min > years_experience then ' (over by ' || (years_min - years_experience)::int || ')' else '' end
         end,
         seniority,
+        case when employees is null then 'size unknown'
+             else '~' || employees::bigint || ' employees' end,
         'first seen ' || days_since_first_seen || 'd ago'
     )                                                                         as why
 from parts
