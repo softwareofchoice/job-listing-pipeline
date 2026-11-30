@@ -58,6 +58,7 @@ Each entry follows the same format:
 | [042](#adr-042-pay-structured-fields-in-staging-text-ranges-as-a-feature-shown-not-scored) | Pay: structured fields in staging, text ranges as a feature; shown, not scored | Accepted | 2026-11-29 |
 | [043](#adr-043-one-row-per-role-in-the-ranked-list-per-city-copies-grouped) | One row per role in the ranked list; per-city copies grouped | Accepted | 2026-11-29 |
 | [044](#adr-044-company-size-from-diffbot-by-domain-weekly-a-score-part-for-200-1000-employees) | Company size from Diffbot by domain, weekly; a score part for 200–1,000 employees | Accepted | 2026-11-30 |
+| [045](#adr-045-diffbot-assumptions-checked-against-its-docs-null-matches-and-a-lower-name-threshold) | Diffbot assumptions checked against its docs: null matches and a lower name threshold | Accepted | 2026-11-30 |
 
 Open questions are listed [at the end](#open-questions).
 
@@ -2102,6 +2103,69 @@ people) and Discord (~800) both had 30 openings on 2026-11-29.
   stored, not an in-window flag.
 - `data/enrichment/` isn't uploaded to S3. The sizes reach Athena through
   `posting_scores` and `top_matches`.
+
+---
+
+## ADR-045: Diffbot assumptions checked against its docs: null matches and a lower name threshold
+
+**Status:** Accepted, 2026-11-30. Amends ADR-044.
+
+**Context.** ADR-044 listed what couldn't be checked while Diffbot's sites
+were unreachable. With `docs.diffbot.com` and `www.diffbot.com` allowed in
+this project's cloud environment, these pages were read on 2026-11-30:
+[Enhance (GET)](https://www.diffbot.com/docs/enhance/get),
+[Organization](https://www.diffbot.com/data/organization),
+[Credits](https://docs.diffbot.com/docs/how-credits-work),
+[Rate limits](https://docs.diffbot.com/docs/rate-limits),
+[Authentication](https://www.diffbot.com/docs/authentication) and the
+[Terms of Use](https://www.diffbot.com/company/terms).
+
+**Confirmed as ADR-044 assumed:**
+
+- Endpoint `GET https://kg.diffbot.com/kg/v3/enhance`, `type=Organization`,
+  lookups by `name` or `url` ("origin or homepage URI"). At most 1 result by
+  default (`size`), above a default F2-based cut-off (`threshold`).
+- Response `{"version", "hits", "kgversion", "request_ctx", "data":
+  [{"score", "esscore", "entity", "errors"}], "errors"}`. `score` is a
+  decimal (the docs' example: 0.7037951087035074).
+- Fields `nbEmployees` (estimate), `nbEmployeesMin` and `nbEmployeesMax`
+  (bounds), and `homepageUri`, a bare domain such as `"diffbot.com"`.
+- The token is **only** accepted as the `token` query parameter, so scrubbing
+  it from logs and stored files is necessary, not optional.
+- Free plan: 5 calls a minute for all APIs, **400 Enhance entities a month**,
+  25 credits per entity. A 429 means out of credits or over the rate limit.
+  Both are stop conditions already. 20 lookups a week is about 87 a month.
+- Terms: no retention or caching limit on results in the public terms. They
+  forbid sublicensing or reselling the service, or making it available to
+  third parties. Keeping results for your own pipeline does neither. (A
+  reading of the terms, not legal advice.)
+
+**Changed:**
+
+- **A null entity is not a match.** The docs say `entity` "can be null if
+  no entity was found". `stg_diffbot__organizations` and `jobpipe.enrich`
+  now count only entries that have an entity, so such a response is
+  `no_match`. Before, it was `rejected_other_domain`.
+- **`size_min_name_match_score` lowered from 0.9 to 0.6.** The docs'
+  own example, an *exact* name lookup for "Diffbot", scores 0.70, so 0.9
+  would have rejected correct matches. The exact-name check (case and
+  punctuation ignored) stays the main guard for name lookups; the score now
+  only rules out weak hits. Lookups by domain are unaffected.
+
+**Still to verify with a real call** (needs a token, so on the laptop):
+whether `url=` accepts a bare domain like `discord.com` or needs
+`https://`. If it doesn't, those lookups show up as `no_match` in
+`int_company_size`, not as wrong sizes.
+
+**Alternatives.** Keeping 0.9 would make name lookups safe but useless:
+correct matches score around 0.7. Dropping the score check entirely would
+leave an exact-name match on a common word ("Linear", "Extend") with no
+second signal at all.
+
+**Consequences.** The four companies without a domain now have a realistic
+chance of getting a size by name. A wrong same-name company scoring at least
+0.6 could still slip through; filling in `company_domain` remains the real
+fix, and `int_company_size.matched_host` shows which company was matched.
 
 ---
 

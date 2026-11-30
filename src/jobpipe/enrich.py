@@ -179,7 +179,9 @@ def run(companies_csv: Path, root: Path, token: str | None, max_calls: int, refr
             log.error("FAIL  %s: %s", c.slug, result["error"])
             continue
 
-        hits = (payload.get("data") or []) if isinstance(payload, dict) else []
+        data = (payload.get("data") or []) if isinstance(payload, dict) else []
+        # an entry's entity "can be null if no entity was found" (Diffbot docs)
+        hits = [h for h in data if isinstance(h, dict) and h.get("entity")]
         first = hits[0] if hits and isinstance(hits[0], dict) else {}
         entity = first.get("entity") or {}
         meta = {

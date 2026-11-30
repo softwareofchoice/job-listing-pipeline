@@ -1,6 +1,9 @@
 -- One row per Diffbot lookup (ADR-044): what was asked, and the best match.
--- Raw shape: {"data": [{"score": ..., "entity": {...}}, ...]}; data[0] is the
--- best match. Fields are read explicitly (schema on read, ADR-011).
+-- Raw shape (Diffbot docs, verified in ADR-045):
+--   {"version": 3, "hits": 1, "data": [{"score": 0.70, "esscore": ..., "entity": {...}}], ...}
+-- data[0] is the best match (size=1 by default), and its entity "can be null
+-- if no entity was found", so only entries WITH an entity count as hits.
+-- Fields are read explicitly (schema on read, ADR-011).
 with responses as (
     select company, dt, json as r from {{ read_enrichment('response.json.gz') }}
 ),
@@ -16,7 +19,8 @@ select
     json_extract_string(m, '$.lookup_value')                        as lookup_value,
     json_extract_string(m, '$.company_name')                        as company_name,
     json_extract(m, '$.http_status')::int                           as http_status,
-    coalesce(json_array_length(json_extract(r, '$.data')), 0)       as n_hits,
+    coalesce(len(list_filter(json_extract(r, '$.data[*].entity'),
+                             lambda e: e is not null and json_type(e) <> 'NULL')), 0) as n_hits,
     json_extract(r, '$.data[0].score')::double                      as match_score,
     json_extract_string(r, '$.data[0].entity.name')                 as matched_name,
     json_extract_string(r, '$.data[0].entity.homepageUri')          as matched_homepage,

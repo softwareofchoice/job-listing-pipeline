@@ -132,5 +132,11 @@ def test_missing_token_exits_99(csv_path, tmp_path, monkeypatch):
     assert enrich.main(["--companies", str(csv_path), "--root", str(tmp_path / "enr")]) == 99
 
 
+def test_null_entity_is_not_a_hit(csv_path, tmp_path):
+    s = FakeSession({"discord.com": FakeResponse(200, {"hits": 1, "data": [{"score": 0.2, "entity": None}]})})
+    m = go(csv_path, tmp_path / "enr", s)
+    assert next(r for r in m["results"] if r["company"] == "discord")["n_hits"] == 0
+
+
 def test_inactive_companies_are_skipped(csv_path):
     assert [c.slug for c in enrich.load_companies(csv_path)] == ["discord", "arcadia"]

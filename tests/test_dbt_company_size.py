@@ -29,9 +29,12 @@ LOOKUPS = {
     "sub": ("url", "sub.com", hit("Sub", "careers.sub.com", 500)),      # subdomain of the domain: ok
     "wrongsite": ("url", "acme.com", hit("Acme Rockets", "acmerockets.io", 500)),
     "byname": ("name", "Byname Labs", hit("ByName Labs", "bynamelabs.dev", 300, score=0.93)),
-    "lowscore": ("name", "Lowscore", hit("Lowscore", "lowscore.com", 300, score=0.5)),
+    "lowscore": ("name", "Lowscore", hit("Lowscore", "lowscore.com", 300, score=0.4)),
+    # the docs' own example: an exact name lookup scoring 0.70 must be accepted
+    "docsexample": ("name", "Diffbot", hit("Diffbot", "diffbot.com", 40, score=0.7037951087035074)),
     "othername": ("name", "Othername", hit("Other Name Corp", "onc.com", 300)),
     "nohit": ("url", "nohit.com", {"data": []}),
+    "nullentity": ("url", "nullentity.com", {"hits": 1, "data": [{"score": 0.2, "entity": None, "errors": []}]}),
     "bounds": ("url", "bounds.com", hit("Bounds", "bounds.com", lo=301, hi=499)),
 }
 # an older, different answer for "mid": the latest lookup must win
@@ -79,11 +82,13 @@ def scores(wh):
     ("mid", 800, "matched_domain"),          # latest lookup wins over the older 50,000
     ("sub", 500, "matched_domain"),
     ("byname", 300, "matched_name"),         # names match ignoring case/spaces, score 0.93
+    ("docsexample", 40, "matched_name"),     # Diffbot's docs example, score 0.70 (ADR-045)
     ("bounds", 400, "matched_domain"),       # middle of min/max when no estimate
     ("wrongsite", None, "rejected_other_domain"),
     ("lowscore", None, "rejected_low_score"),
     ("othername", None, "rejected_other_name"),
     ("nohit", None, "no_match"),
+    ("nullentity", None, "no_match"),        # docs: entity "can be null if no entity was found"
 ])
 def test_which_matches_are_trusted(size, slug, employees, status):
     assert size[slug] == (employees, status)
