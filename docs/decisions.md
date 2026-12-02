@@ -59,6 +59,7 @@ Each entry follows the same format:
 | [043](#adr-043-one-row-per-role-in-the-ranked-list-per-city-copies-grouped) | One row per role in the ranked list; per-city copies grouped | Accepted | 2026-11-29 |
 | [044](#adr-044-company-size-from-diffbot-by-domain-weekly-a-score-part-for-200-1000-employees) | Company size from Diffbot by domain, weekly; a score part for 200–1,000 employees | Accepted | 2026-11-30 |
 | [045](#adr-045-diffbot-assumptions-checked-against-its-docs-null-matches-and-a-lower-name-threshold) | Diffbot assumptions checked against its docs: null matches and a lower name threshold | Accepted | 2026-11-30 |
+| [046](#adr-046-diffbot-lookup-by-bare-domain-verified-with-a-real-call) | Diffbot lookup by bare domain verified with a real call | Accepted | 2026-12-02 |
 
 Open questions are listed [at the end](#open-questions).
 
@@ -2166,6 +2167,38 @@ second signal at all.
 chance of getting a size by name. A wrong same-name company scoring at least
 0.6 could still slip through; filling in `company_domain` remains the real
 fix, and `int_company_size.matched_host` shows which company was matched.
+
+---
+
+## ADR-046: Diffbot lookup by bare domain verified with a real call
+
+**Status:** Accepted, 2026-12-02. Closes the last open item of ADR-045.
+
+**Context.** ADR-045 left one assumption that only a real, token-authenticated
+call could check: whether Enhance accepts a bare domain (`url=discord.com`),
+the form `jobpipe.enrich` sends.
+
+**Decision.** No change: keep sending the bare domain. A real call on
+2026-12-02 (`type=Organization&url=discord.com`) returned:
+
+| hits | score | name | homepageUri | nbEmployees |
+|---|---|---|---|---|
+| 1 | 0.7411 | Discord | discord.com | 1811 |
+
+The homepage equals the domain, so `int_company_size` takes it as
+`matched_domain`. With the 200–1,000 window it scores
+1 − 0.5 × log2(1,811 / 1,000) ≈ 0.57. This response is now a test case
+(`tests/test_dbt_company_size.py`).
+
+**Alternatives.** Sending `https://<domain>`: unnecessary, since the bare
+domain works.
+
+**Consequences.** Every ADR-044 assumption is now checked. Along the way,
+the first test call failed with `401 "Unauthorized. Token is required."`
+because `.env` wasn't loaded into the shell (`set -a; . ./.env; set +a`).
+`jobpipe.enrich` loads `.env` itself (python-dotenv), so the pipeline isn't
+affected. Note that this exact-domain match also scored only 0.74, which
+supports ADR-045's lower name threshold.
 
 ---
 

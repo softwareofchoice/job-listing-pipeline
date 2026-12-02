@@ -1,7 +1,7 @@
 """Company size from Diffbot lookups -> int_company_size -> size_score (ADR-044),
 end to end on hand-made raw and enrichment layers."""
 import json
-from math import isclose
+from math import isclose, log2
 
 import pytest
 
@@ -36,6 +36,9 @@ LOOKUPS = {
     "nohit": ("url", "nohit.com", {"data": []}),
     "nullentity": ("url", "nullentity.com", {"hits": 1, "data": [{"score": 0.2, "entity": None, "errors": []}]}),
     "bounds": ("url", "bounds.com", hit("Bounds", "bounds.com", lo=301, hi=499)),
+    # a real Enhance answer (2026-12-02, url=discord.com), ADR-046
+    "discord": ("url", "discord.com", {"hits": 1, "data": [{"score": 0.7411432448651338, "entity": {
+        "name": "Discord", "homepageUri": "discord.com", "nbEmployees": 1811}}]}),
 }
 # an older, different answer for "mid": the latest lookup must win
 OLDER = {"mid": ("url", "mid.com", hit("Mid Inc", "mid.com", 50000))}
@@ -89,6 +92,7 @@ def scores(wh):
     ("othername", None, "rejected_other_name"),
     ("nohit", None, "no_match"),
     ("nullentity", None, "no_match"),        # docs: entity "can be null if no entity was found"
+    ("discord", 1811, "matched_domain"),     # real response (ADR-046)
 ])
 def test_which_matches_are_trusted(size, slug, employees, status):
     assert size[slug] == (employees, status)
@@ -96,6 +100,7 @@ def test_which_matches_are_trusted(size, slug, employees, status):
 
 @pytest.mark.parametrize("slug,expected", [
     ("mid", 1.0), ("large", 0.5), ("big", 0.0), ("small", 0.5),
+    ("discord", 1 - 0.5 * log2(1811 / 1000)),  # 1,811: just under one doubling over 1,000 (~0.57)
     ("wrongsite", None), ("never", None),
 ])
 def test_size_score_curve(scores, slug, expected):
