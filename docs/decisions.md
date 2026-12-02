@@ -60,6 +60,7 @@ Each entry follows the same format:
 | [044](#adr-044-company-size-from-diffbot-by-domain-weekly-a-score-part-for-200-1000-employees) | Company size from Diffbot by domain, weekly; a score part for 200–1,000 employees | Accepted | 2026-11-30 |
 | [045](#adr-045-diffbot-assumptions-checked-against-its-docs-null-matches-and-a-lower-name-threshold) | Diffbot assumptions checked against its docs: null matches and a lower name threshold | Accepted | 2026-11-30 |
 | [046](#adr-046-diffbot-lookup-by-bare-domain-verified-with-a-real-call) | Diffbot lookup by bare domain verified with a real call | Accepted | 2026-12-02 |
+| [047](#adr-047-move-to-snowflake-data-first-orchestration-last) | Move to Snowflake: data first, orchestration last | Accepted | 2026-12-02 |
 
 Open questions are listed [at the end](#open-questions).
 
@@ -2199,6 +2200,77 @@ because `.env` wasn't loaded into the shell (`set -a; . ./.env; set +a`).
 `jobpipe.enrich` loads `.env` itself (python-dotenv), so the pipeline isn't
 affected. Note that this exact-domain match also scored only 0.74, which
 supports ADR-045's lower name threshold.
+
+---
+
+## ADR-047: Move to Snowflake: data first, orchestration last
+
+**Status:** Accepted, 2026-12-02. Plan for the move to cloud infrastructure.
+Each step below gets its own ADR when it's built.
+
+**Context.** The pipeline runs on a laptop: DuckDB plus dbt for
+transformation, Airflow in Docker Compose for scheduling. Raw files are
+already copied to S3 (ADR-030), Terraform manages AWS (S3, Glue, Athena), and
+curated tables are exported to Athena (ADR-034). The goal is a cloud
+warehouse (Snowflake), with Airflow moving to the cloud later.
+
+**Decision.**
+
+1. **Order: data first, orchestration last.** Snowflake is built next to
+   the existing setup, and the laptop's Airflow keeps running the pipeline
+   and orchestrates Snowflake too. Nothing switches over until Snowflake's
+   results match DuckDB's.
+2. **Steps:**
+   - 0: cost guardrails;
+   - 1: the Snowflake foundation in Terraform;
+   - 2: load raw data with `COPY INTO`;
+   - 3: dbt on Snowflake;
+   - 4: a row-by-row comparison with DuckDB;
+   - 5: ingest writes to S3 directly;
+   - 6: cloud Airflow, later;
+   - 7: switch over after about a week of running both.
+3. **Airflow stays on the laptop for now**, pointed at S3 and Snowflake.
+   Managed Airflow costs far more than the rest combined, from the vendors'
+   pages on 2026-12-02: MWAA small at about $0.49/hour (around $360 a
+   month), Astronomer Developer from $0.35/hour plus workers. The cloud host
+   is decided again at step 6.
+4. **Raw data enters Snowflake with `COPY INTO`, run by an Airflow task**
+   after `upload_raw`, into raw tables of untyped JSON (`VARIANT`), one row per
+   file, with the file path and partition columns. Snowflake tracks which
+   files it has loaded, so a retry never loads one twice. The raw-layer rule
+   (ADR-002) carries over: stored unchanged, parsed in dbt.
+5. **dbt keeps both targets:** DuckDB (development, the pytest scenarios)
+   and Snowflake (production). Where the SQL dialects differ, dispatch macros
+   provide one version per database. That's mainly list functions with
+   lambdas, `unnest`, JSON access, regex flags, `log2` and the compile-time
+   file globs.
+6. **Budget: under $50 a month**, enforced by a Snowflake resource monitor
+   (suspend the warehouse at a monthly credit limit) and an AWS budget alert.
+   Compute is one X-Small warehouse that suspends after 60 s idle. Snowflake
+   Standard is about $2 per credit in US regions, and X-Small uses 1 credit
+   an hour, so daily builds should cost a few dollars a month.
+
+**Alternatives.**
+
+- *Airflow first (MWAA, Astronomer or EC2):* solves the laptop-sleep problem
+  sooner, but adds cost and changes two things at once.
+- *Snowpipe auto-ingest:* event-driven and near real-time, but needs S3
+  event notifications and SQS, and is harder to debug than a daily batch.
+- *External tables over S3:* nothing to load, but every query re-reads S3:
+  the same problem ADR-041 fixed in DuckDB.
+- *Snowflake only:* one dialect, but every test run uses credits, and the
+  pytest harness built on hand-made raw files would need rebuilding.
+
+**Consequences.**
+
+- The Snowflake account should be in **AWS us-east-2**, the bucket's region,
+  so loading from S3 has no cross-region transfer cost.
+- Terraform gets a Snowflake provider and a service user with key-pair
+  authentication. The private key lives outside git (ADR-009), and later in
+  AWS Secrets Manager.
+- The laptop-sleep problem (ADR-040) remains until step 6.
+- Prices are from vendor pages and third-party summaries; check them before
+  relying on them.
 
 ---
 
