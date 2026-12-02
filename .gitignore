@@ -23,3 +23,9 @@ airflow/logs/*
 *.tfstate.*
 *.tfplan
 infra/terraform/main/backend.hcl
+
+# Terraform variable values: account names, key paths, emails (not committed)
+infra/terraform/*/terraform.tfvars
+infra/terraform/snowflake/backend.hcl
+# Never in the repo: Snowflake private keys belong in ~/.snowflake/
+*.p8

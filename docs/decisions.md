@@ -61,6 +61,7 @@ Each entry follows the same format:
 | [045](#adr-045-diffbot-assumptions-checked-against-its-docs-null-matches-and-a-lower-name-threshold) | Diffbot assumptions checked against its docs: null matches and a lower name threshold | Accepted | 2026-11-30 |
 | [046](#adr-046-diffbot-lookup-by-bare-domain-verified-with-a-real-call) | Diffbot lookup by bare domain verified with a real call | Accepted | 2026-12-02 |
 | [047](#adr-047-move-to-snowflake-data-first-orchestration-last) | Move to Snowflake: data first, orchestration last | Accepted | 2026-12-02 |
+| [048](#adr-048-snowflake-foundation-in-its-own-terraform-stack-one-role-per-job-guardrails-outside-terraform) | Snowflake foundation in its own Terraform stack; one role per job; guardrails outside Terraform | Accepted | 2026-12-03 |
 
 Open questions are listed [at the end](#open-questions).
 
@@ -2271,6 +2272,98 @@ warehouse (Snowflake), with Airflow moving to the cloud later.
 - The laptop-sleep problem (ADR-040) remains until step 6.
 - Prices are from vendor pages and third-party summaries; check them before
   relying on them.
+
+---
+
+## ADR-048: Snowflake foundation in its own Terraform stack; one role per job; guardrails outside Terraform
+
+**Status:** Accepted, 2026-12-03. Steps 0 and 1 of ADR-047.
+
+**Context.** The Snowflake account exists (AWS, us-east-2). Before any data
+moves, it needs a spending cap, a warehouse, a database, access control, and
+a way for Snowflake to read the pipeline's S3 `raw/` prefix.
+
+**Decision.**
+
+- **A new Terraform root module, `infra/terraform/snowflake/`**, with its
+  own state (`jobpipe/snowflake.tfstate` in the existing state bucket). It
+  uses the Snowflake provider (`snowflakedb/snowflake ~> 2.24`), plus the AWS
+  provider for one IAM role only. The `main` stack is untouched, apart from
+  the budget below.
+- **Only stable provider resources.** v2.24.0 promoted
+  `storage_integration_aws`, `stage_external_s3` and `file_format_json`. The
+  generic `storage_integration`, `stage` and `file_format` are still
+  preview, so they aren't used, and no preview flags are enabled.
+- **Layout:**
+  - one database `JOBPIPE`, with schemas `RAW` (loaded JSON), `ANALYTICS`
+    (dbt prod) and `DEV` (dbt dev);
+  - one X-Small warehouse `JOBPIPE_WH`: auto-suspend after 60 s, auto-resume,
+    created suspended.
+- **One role per job, least privilege:**
+  - `JOBPIPE_LOADER` may create and fill tables in `RAW` and use the stage
+    and file format. Nothing else.
+  - `JOBPIPE_TRANSFORMER` may SELECT from `RAW` (current and future tables)
+    and create tables and views in `ANALYTICS` and `DEV`. A dbt bug can't
+    damage raw data.
+  - `JOBPIPE_REPORTER` may SELECT from `ANALYTICS` (current and future tables
+    and views).
+  - All three report to `SYSADMIN`. Optionally, your own login gets them too,
+    for trying them out.
+- **S3 access via a storage integration.** Snowflake assumes the IAM role
+  `jobpipe-snowflake-s3-read`, which may only read and list `raw/`. Its trust
+  policy names Snowflake's IAM user and requires the external ID Snowflake
+  generated (a guard against the "confused deputy" problem). The two sides
+  reference each other. Building the role ARN from the account ID and the
+  role *name* avoids a dependency cycle, so it's one apply.
+- **File format: whole files as one value** (`GZIP`,
+  `strip_outer_array = false`), like DuckDB's `read_json_objects`. dbt still
+  does the unnesting.
+- **Outside Terraform, in `bootstrap.sql`, run once by hand as ACCOUNTADMIN:**
+  - **The spending cap:** an *account-level* resource monitor,
+    `JOBPIPE_MONITOR`, at 15 credits a month (about $30). It warns at 75%,
+    suspends at 100%, and suspends immediately at 110%. It's account-level
+    so it covers every warehouse, including future ones. It's kept out of
+    Terraform so a Terraform mistake can never remove it, and because
+    creating resource monitors needs ACCOUNTADMIN.
+  - **Terraform's login:** the `TERRAFORM` role (granted SYSADMIN,
+    SECURITYADMIN and CREATE INTEGRATION, but not ACCOUNTADMIN) and a
+    `TYPE = SERVICE` user `TERRAFORM_SVC` with key-pair authentication. The
+    private key lives outside the repo (`~/.snowflake/`, `*.p8`
+    git-ignored).
+- **AWS budget alert** in the `main` stack: `aws_budgets_budget`, $20 a
+  month, emails at 80% actual and 100% forecast. It's off until
+  `budget_alert_email` is set in a git-ignored `terraform.tfvars`.
+
+**Alternatives.**
+
+- *Extending the `main` stack:* one apply, but the main stack would then
+  need Snowflake credentials, and one state would span both clouds.
+- *Terraform logging in as ACCOUNTADMIN, managing the monitor too:* fully
+  declarative, but one key could do anything in the account, and the cap
+  could be removed by a plan nobody read closely.
+- *One pipeline role, or separate databases, or a warehouse per job:*
+  simpler or more isolated, but either nothing to show about access design,
+  or more grants for one person to manage. These were the choices made on
+  2026-12-03.
+- *Password or browser login for Terraform:* a password is weaker, and a
+  browser login can't run unattended.
+
+**Consequences.**
+
+- **Not run here:** this environment has no Terraform and can't reach the
+  registry. The HCL was parsed, and every argument (40, across 9 resource
+  types) was checked against the provider's v2.24.0 docs. The first real
+  check is `terraform plan` on the laptop.
+- New IAM roles can take about a minute to work; the first `LIST` of the
+  stage may fail until then.
+- `TERRAFORM` inherits SECURITYADMIN, which is broad (it can grant anything
+  it owns). A narrower custom role is possible once the set of objects
+  settles.
+- To check in step 2: Snowflake's size limit for one `VARIANT` value against
+  the largest raw response (about 14 MB uncompressed, for OpenAI's board),
+  since whole files load as one value.
+- Spending is now capped at about $30 a month on Snowflake (hard stop) plus
+  an alert at $20 on AWS.
 
 ---
 

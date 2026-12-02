@@ -5,7 +5,8 @@ Two stacks, applied in order:
 | Stack | Creates | State kept in |
 |---|---|---|
 | `bootstrap/` | `jobpipe-tfstate-<account>`: versioned, encrypted bucket for Terraform state | local `bootstrap/terraform.tfstate` (git-ignored) |
-| `main/` | `jobpipe-data-<account>-<region>` data bucket; `jobpipe-pipeline` IAM user with access to `raw/` and `curated/` only; Glue database `jobpipe` with the curated tables; Athena workgroup `jobpipe` | the bootstrap bucket (`jobpipe/main.tfstate`) |
+| `main/` | `jobpipe-data-<account>-<region>` data bucket; `jobpipe-pipeline` IAM user with access to `raw/` and `curated/` only; Glue database `jobpipe` with the curated tables; Athena workgroup `jobpipe`; optional AWS budget alert | the bootstrap bucket (`jobpipe/main.tfstate`) |
+| `snowflake/` | Snowflake warehouse, database, roles and grants, plus the S3 storage integration and its IAM role. Setup: [snowflake/README.md](snowflake/README.md) (ADR-048) | the bootstrap bucket (`jobpipe/snowflake.tfstate`) |
 
 Why two: `main` stores its state in a bucket, and that bucket has to exist
 before `main` can run (ADR-033). Decisions: ADR-030 to ADR-037 in

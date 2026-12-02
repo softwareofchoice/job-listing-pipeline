@@ -29,6 +29,7 @@ PYTHONPATH=src .venv/bin/python -m jobpipe.report
 PYTHONPATH=src .venv/bin/python -m jobpipe.upload --dry-run
 PYTHONPATH=src .venv/bin/python -m jobpipe.export   # --write-schemas after model column changes
 terraform -chdir=infra/terraform/main plan     # setup: infra/terraform/README.md
+terraform -chdir=infra/terraform/snowflake plan   # Snowflake (ADR-048); setup: its README.md
 docker compose -f airflow/docker-compose.yaml up -d --build   # Airflow UI: localhost:8080
 ```
 
