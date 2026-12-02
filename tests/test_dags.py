@@ -75,3 +75,11 @@ def test_hung_runs_time_out_and_failures_alert(bag):
 
 def _callbacks(cb):
     return cb if isinstance(cb, list) else [cb]
+
+
+def test_weekly_enrichment_follows_discovery_even_if_it_fails(bag):
+    # ADR-044: sizes for already-listed boards don't depend on discovery working
+    t = {task.task_id: task for task in bag.dags["jobpipe_weekly_discovery"].tasks}
+    assert t["discover"].downstream_task_ids == {"enrich"}
+    assert t["enrich"].trigger_rule == "all_done"
+    assert t["enrich"].bash_command.endswith("-m jobpipe.enrich")

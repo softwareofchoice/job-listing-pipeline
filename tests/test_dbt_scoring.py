@@ -66,7 +66,8 @@ def wh(tmp_path_factory):
 
 def scores(wh):
     cols = ["passes_title", "passes_location", "location_match", "score", "skill_score",
-            "experience_score", "level_score", "freshness_score", "missing_required_skills", "first_seen_date"]
+            "experience_score", "level_score", "freshness_score", "missing_required_skills", "first_seen_date",
+            "size_score"]
     rows = wh.execute(f"select posting_key, {', '.join(cols)} from int_posting_scores").fetchall()
     return {r[0].split(":")[-1]: dict(zip(cols, r[1:])) for r in rows}
 
@@ -118,8 +119,9 @@ def test_exact_score_for_a_known_posting(wh):
     assert s["experience_score"] == 1.0     # 3 years <= 4
     assert s["level_score"] == 1.0          # no title keyword, 3 years -> mid
     assert s["freshness_score"] == 0.5      # first seen day 1, as of day 15: one half-life
-    # 100 * (50*6/7 + 25*1 + 15*1 + 10*0.5) / 100
-    assert s["score"] == 87.9
+    assert s["size_score"] is None          # no Diffbot lookup in this scenario
+    # 100 * (50*6/7 + 25*1 + 15*1 + 10*0.5 + 10*0.5 [size unknown]) / 110 (ADR-044)
+    assert s["score"] == 84.4
 
 
 def test_unknown_parts_count_as_neutral(wh):
@@ -127,8 +129,8 @@ def test_unknown_parts_count_as_neutral(wh):
     assert s["skill_score"] is None and s["experience_score"] is None
     assert s["level_score"] == 0.6          # 'unknown' in profile_level_fit
     assert s["freshness_score"] == 1.0      # first seen today (day 15)
-    # 100 * (50*0.5 + 25*0.5 + 15*0.6 + 10*1) / 100
-    assert s["score"] == 56.5
+    # 100 * (50*0.5 + 25*0.5 + 15*0.6 + 10*1 + 10*0.5 [size unknown]) / 110
+    assert s["score"] == 55.9
 
 
 def test_freshness_uses_first_seen_not_provider_date(wh):

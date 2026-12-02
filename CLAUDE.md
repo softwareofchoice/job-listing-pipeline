@@ -22,6 +22,7 @@ understand each part of the system.
 .venv/bin/pytest -q
 PYTHONPATH=src .venv/bin/python -m jobpipe.ingest
 PYTHONPATH=src .venv/bin/python -m jobpipe.discover --dry-run
+PYTHONPATH=src .venv/bin/python -m jobpipe.enrich --dry-run   # company sizes from Diffbot (ADR-044)
 .venv/bin/dbt build --project-dir dbt --profiles-dir dbt   # from repo root
 PYTHONPATH=src .venv/bin/python -m jobpipe.rebuild   # rebuild from raw in batches (not --full-refresh, ADR-041)
 PYTHONPATH=src .venv/bin/python -m jobpipe.report

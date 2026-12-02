@@ -51,6 +51,11 @@ seeds:
         importance_preferred: double
         importance_unspecified: double
         unknown_part_score: double
+        # company size window and weight (ADR-044)
+        size_min_employees: double
+        size_max_employees: double
+        size_penalty_per_doubling: double
+        weight_size: double
 
   - name: profile_level_fit
     description: How well each seniority level fits you, 0 to 1 (ADR-024). Must list every level Stage 3 produces.

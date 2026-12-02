@@ -41,6 +41,30 @@ rest with `active=false`. Review the queue in `git diff config/companies.csv`
 and set `active=true` on the ones you want. Boards in
 `config/discovery_exclude.txt` (e.g. aggregators) are never added.
 
+## Company size (weekly, Diffbot)
+
+The job boards don't say how big a company is, so `jobpipe.enrich` asks
+Diffbot's Knowledge Graph, keyed on the `company_domain` column of
+`config/companies.csv` (by name when it's blank). It runs after discovery in
+the weekly DAG and looks up only companies never looked up, or last looked up
+over 90 days ago (ADR-044).
+
+```bash
+PYTHONPATH=src .venv/bin/python -m jobpipe.enrich --dry-run   # who's due, no calls
+PYTHONPATH=src .venv/bin/python -m jobpipe.enrich             # needs DIFFBOT_TOKEN in .env
+```
+
+Responses are stored like raw postings, under `data/enrichment/`. dbt only
+trusts a match whose homepage is the domain you gave (or, without a domain, an
+exact name match with a high score). `int_company_size.size_status` says why a
+company has no size. Scoring prefers companies of 200–1,000 employees: set the
+window, the falloff per doubling outside it and the weight in
+`dbt/seeds/profile_settings.csv`.
+
+**Fill in `company_domain`** for new boards from discovery, and for `xai`,
+`extend`, `arcadia` and `distributed-spectrum`, which were left blank on
+purpose: their slugs don't say which company they are.
+
 ## Ingestion (daily)
 
 ```
